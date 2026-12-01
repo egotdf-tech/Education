@@ -43,7 +43,7 @@ function sync_user_rewards(int|string $user): void {
         $homework=[];foreach(rows('SELECT lesson_id,done FROM bridge_homework WHERE user_id=?',[$user])as $h)$homework[$h['lesson_id']]=['done'=>(bool)$h['done']];
         // Reuse the original, tested eligibility calculation; only the awarded picture becomes persistent.
         $eligible=awards($user,$courses,$ls,$attendance,$homework,[]);
-        q("UPDATE bridge_award_ledger SET active=0 WHERE user_id=? AND kind<>'review'",[$user]);
+        q("UPDATE bridge_award_ledger a JOIN bridge_memberships m ON m.user_id=a.user_id AND m.course_id=a.course_id SET a.active=0 WHERE a.user_id=? AND a.kind<>'review'",[$user]);
         foreach($eligible as $a){
             foreach($courses as $c)foreach(BRIDGE_REWARD_RULES as $kind=>[$default,$label]){
                 if($a['key']!==$c['id'].$kind)continue;

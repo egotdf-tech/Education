@@ -9,12 +9,23 @@ function login_name(array $input): string {
     return $login;
 }
 
-function new_password(array $input, string $field = 'password'): string {
-    $value = $input[$field] ?? null;
-    if (!is_string($value) || strlen($value) > 72 || preg_match_all('/./us', $value) < 12) {
-        fail('Пароль: минимум 12 символов, максимум 72 байта — пробелы тоже считаются');
+function new_password(array $input): string {
+    $value = $input['password'] ?? null;
+    if (!is_string($value) || strlen($value) > 72 || str_contains($value, "\0")
+        || preg_match_all('/./us', $value) < 6
+        || !preg_match('/\p{L}/u', $value) || !preg_match('/\p{Nd}/u', $value)) {
+        fail('Пароль должен содержать минимум 6 символов, включая букву и цифру. Максимум — 72 байта');
     }
     return $value;
+}
+
+// Call inside a transaction so account details and credentials are saved together.
+function create_student(string $login, string $name, string $passwordHash, string $recoveryHash): string {
+    q("INSERT INTO bridge_users(email,name,role,created_at) VALUES(NULL,?,'student',?)", [$name, clock_ms()]);
+    $id = db()->lastInsertId();
+    q('INSERT INTO bridge_credentials(user_id,login,password_hash,recovery_hash) VALUES(?,?,?,?)',
+        [$id, $login, $passwordHash, $recoveryHash]);
+    return $id;
 }
 
 function recovery_code(): string {
@@ -46,14 +57,11 @@ function auth_action(string $action, array $input): bool {
         $passwordHash = password_hash($password, PASSWORD_DEFAULT);
         $code = recovery_code();
         try {
-        $created = transaction(function () use ($login, $name, $passwordHash, $code) {
-            if (one('SELECT user_id FROM bridge_credentials WHERE login=?', [$login])) return false;
-            q("INSERT INTO bridge_users(email,name,role,created_at) VALUES(NULL,?,'student',?)", [$name, clock_ms()]);
-            $id = db()->lastInsertId();
-            q('INSERT INTO bridge_credentials(user_id,login,password_hash,recovery_hash) VALUES(?,?,?,?)',
-                [$id, $login, $passwordHash, recovery_hash($code)]);
-            return one('SELECT user_id,auth_version FROM bridge_credentials WHERE user_id=?', [$id]);
-        });
+            $created = transaction(function () use ($login, $name, $passwordHash, $code) {
+                if (one('SELECT user_id FROM bridge_credentials WHERE login=?', [$login])) return false;
+                $id = create_student($login, $name, $passwordHash, recovery_hash($code));
+                return one('SELECT user_id,auth_version FROM bridge_credentials WHERE user_id=?', [$id]);
+            });
         } catch (PDOException $error) {
             if ($error->getCode() === '23000') fail('Этот логин недоступен — выберите другой', 409);
             throw $error;

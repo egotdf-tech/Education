@@ -8,6 +8,7 @@ header('X-Frame-Options: DENY');
 try {
  require dirname(__DIR__).'/bridge-app/bootstrap.php';
  require dirname(__DIR__).'/bridge-app/auth.php';
+ require dirname(__DIR__).'/bridge-app/students.php';
  require dirname(__DIR__).'/bridge-app/attendance.php';
  require dirname(__DIR__).'/bridge-app/rewards.php';
  require dirname(__DIR__).'/bridge-app/feedback.php';
@@ -33,7 +34,7 @@ try {
   $courses=$u['role']==='admin'?rows('SELECT * FROM bridge_courses ORDER BY title'):rows('SELECT c.* FROM bridge_courses c JOIN bridge_memberships m ON m.course_id=c.id WHERE m.user_id=? ORDER BY c.title',[$u['id']]);
   $ls=$u['role']==='admin'?rows('SELECT * FROM bridge_lessons ORDER BY start_at'):rows('SELECT l.* FROM bridge_lessons l JOIN bridge_memberships m ON m.course_id=l.course_id WHERE m.user_id=? ORDER BY start_at',[$u['id']]);
   $attendance=[];foreach(rows('SELECT a.* FROM bridge_attendance a JOIN bridge_lessons l ON l.id=a.lesson_id JOIN bridge_memberships m ON m.course_id=l.course_id AND m.user_id=a.user_id WHERE a.user_id=?',[$u['id']]) as $a)$attendance[$a['lesson_id']]=$a['format'];
-  $homework=[];foreach(rows('SELECT * FROM bridge_homework WHERE user_id=?',[$u['id']])as $h)$homework[$h['lesson_id']]=['text'=>$h['body'],'done'=>(bool)$h['done'],'comment'=>$h['comment']];
+  $homework=[];foreach(rows('SELECT h.* FROM bridge_homework h JOIN bridge_lessons l ON l.id=h.lesson_id JOIN bridge_memberships m ON m.course_id=l.course_id AND m.user_id=h.user_id WHERE h.user_id=?',[$u['id']])as $h)$homework[$h['lesson_id']]=['text'=>$h['body'],'done'=>(bool)$h['done'],'comment'=>$h['comment']];
   $feedback=$u['role']==='admin'?rows('SELECT f.*,u.name FROM bridge_feedback f JOIN bridge_users u ON u.id=f.user_id ORDER BY f.created_at DESC'):rows("SELECT f.*,u.name FROM bridge_feedback f JOIN bridge_users u ON u.id=f.user_id JOIN bridge_lessons l ON l.id=f.lesson_id JOIN bridge_memberships m ON m.course_id=l.course_id WHERE m.user_id=? AND (f.user_id=? OR f.visibility='public') ORDER BY f.created_at DESC",[$u['id'],$u['id']]);
   foreach($feedback as &$f){$f['replies']=rows('SELECT r.id,r.body AS text,r.user_id,u.name,u.role,r.created_at FROM bridge_replies r JOIN bridge_users u ON u.id=r.user_id WHERE r.feedback_id=? ORDER BY r.id',[$f['id']]);}unset($f);
   $ready=rewards_ready();
@@ -45,6 +46,7 @@ try {
   $normalizedCourses=array_map(function($c)use($u){$v=['id'=>$c['id'],'title'=>$c['title'],'description'=>$c['description'],'end'=>(int)$c['end_at'],'image'=>$c['image']];if($u['role']==='admin')$v['code']=$c['code'];return $v;},$courses);
   $data=['profile'=>$u,'csrf'=>$_SESSION['csrf'],'courses'=>$normalizedCourses,'lessons'=>array_map('normalized_lesson',$ls),'attendance'=>$attendance,'homework'=>$homework,'feedback'=>$feedback,'awards'=>$awards,'notifications'=>array_map('decode_notice',rows('SELECT id,lesson_id,body,is_read,created_at FROM bridge_notifications WHERE user_id=? ORDER BY id DESC LIMIT 100',[$u['id']])),'unread_count'=>(int)q('SELECT COUNT(*) FROM bridge_notifications WHERE user_id=? AND is_read=0',[$u['id']])->fetchColumn(),'server_time'=>clock_ms(),'rewards_ready'=>$ready];
   if($u['role']==='admin'){
+   $data['student_accounts']=rows("SELECT u.id,u.name,c.login FROM bridge_users u LEFT JOIN bridge_credentials c ON c.user_id=u.id WHERE u.role='student' ORDER BY u.name,u.id");
    $data['students']=rows('SELECT u.id,u.name,c.login,m.course_id FROM bridge_memberships m JOIN bridge_users u ON u.id=m.user_id LEFT JOIN bridge_credentials c ON c.user_id=u.id ORDER BY u.name');
    $data['all_attendance']=rows('SELECT * FROM bridge_attendance');$data['all_homework']=rows('SELECT * FROM bridge_homework');
    $data['attendance_metrics']=attendance_metrics($courses,$ls,$data['students'],$data['all_attendance'],clock_ms());
@@ -59,7 +61,12 @@ try {
  }
  if($action==='join'){
   rate('join:'.$u['id'],10,900);$code=field($input,'code',80,true);$c=one('SELECT id FROM bridge_courses WHERE code=?',[$code]);if(!$c)fail('Код группы не найден');
-  q('INSERT IGNORE INTO bridge_memberships(user_id,course_id) VALUES(?,?)',[$u['id'],$c['id']]);respond(['ok'=>true,'course'=>$c['id']]);
+  $joined=transaction(function()use($u,$c){
+   if((one('SELECT role FROM bridge_users WHERE id=? FOR UPDATE',[$u['id']])['role']??'')!=='student')return false;
+   enroll_student($u['id'],$c['id']);return true;
+  });
+  if(!$joined)fail('Войдите в кабинет',401);
+  respond(['ok'=>true,'course'=>$c['id']]);
  }
  if($action==='read_notifications'){q('UPDATE bridge_notifications SET is_read=1 WHERE user_id=?',[$u['id']]);respond(['ok'=>true]);}
  if($action==='attendance'){
@@ -121,6 +128,7 @@ try {
  if($action==='read_feedback_notices'){$fid=field($input,'feedback',40,true);$f=one('SELECT user_id,lesson_id FROM bridge_feedback WHERE id=?',[$fid]);if(!$f||($u['role']!=='admin'&&(string)$f['user_id']!==(string)$u['id']))fail('Отзыв недоступен',403);lesson($f['lesson_id'],$u);read_feedback_notices($u['id'],$fid);respond(['ok'=>true,'unread_count'=>(int)q('SELECT COUNT(*) FROM bridge_notifications WHERE user_id=? AND is_read=0',[$u['id']])->fetchColumn()]);}
  // All remaining operations are explicitly administrator-only.
  admin();
+ student_admin_action($action,$input);
  if($action==='backfill_feedback_notices'){respond(['added'=>backfill_feedback_notices($u['id'])]);}
  if($action==='upgrade_features'){
   rate('upgrade-features:'.$u['id'],5,900);
