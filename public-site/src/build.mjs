@@ -5,7 +5,9 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const args = process.argv.slice(2);
 const offline = args.includes('--offline');
-const output = resolve(args.find(arg => arg !== '--offline') ?? join(root, 'dist'));
+const release = args.includes('--release');
+if (offline && release) throw new Error('Выберите один режим сборки');
+const output = resolve(args.find(arg => !arg.startsWith('--')) ?? join(root, 'dist'));
 const content = JSON.parse(await readFile(join(root, 'content/site.json'), 'utf8'));
 await mkdir(output, { recursive: true });
 if ((await readdir(output)).length) throw new Error('Для сборки укажите пустой каталог');
@@ -55,7 +57,8 @@ async function emit(route, title, body) {
   const target = join(output, route, 'index.html');
   await mkdir(dirname(target), { recursive: true });
   const html = '<!doctype html><html lang="ru"><head><meta charset="utf-8">' +
-    '<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow">' +
+    '<meta name="viewport" content="width=device-width, initial-scale=1">' +
+    (release ? '' : '<meta name="robots" content="noindex,nofollow">') +
     '<title>' + escape(title) + ' · Бридж</title><link rel="stylesheet" href="/site.css"></head><body>' +
     header + '<main>' + body + '</main>' + footer + '</body></html>';
   const portable = html.replace(/(href|src)="(\/[^"\s]*)"/g, (_, attribute, url) => {
@@ -84,7 +87,8 @@ await emit('/courses/', 'Программы ДПО', '<div class="catalog"><div 
 for (const course of courses.values()) {
   const profiles = content.teachingAssignments.filter(item => item.courseId === course.id);
   const links = profiles.map(item => anchor(profileUrl(item.teacherId), teachers.get(item.teacherId).name));
-  const load = await page('course-' + course.id);
+  const template = await page('course-' + course.id);
+  const load = release ? template.replace('/apply/?course=' + course.id, '/#contacts') : template;
   await emit(courseUrl(course.id), course.title, render(load, {
     title: escape(course.title), overview: escape(course.overview), price: escape(price(course)),
     kind: '<span>' + escape(course.kind) + '</span>' +
@@ -147,7 +151,7 @@ for (const teacher of teachers.values()) {
   await emitSection(profileUrl(teacher.id), 'employees', profiles.get(teacher.id), 'Профиль преподавателя');
 }
 
-await emit('/apply/', 'Узнать о наборе', '<section class="wrap section"><h1>Узнать о наборе</h1>' +
+if (!release) await emit('/apply/', 'Узнать о наборе', '<section class="wrap section"><h1>Узнать о наборе</h1>' +
   (offline ? '<p>В этом просмотре форму можно заполнить. Отправка доступна в серверном предпросмотре.</p>' :
     '<p>Тестовая форма. Используйте вымышленные контакты.</p>') + '<form id="application">' +
   '<label>Программа<select name="course" required><option value="">Выберите программу</option>' +
@@ -158,7 +162,7 @@ await emit('/apply/', 'Узнать о наборе', '<section class="wrap sect
   '<script src="/form.js" defer></script>');
 
 await cp(join(root, 'content/assets'), join(output, 'assets'), { recursive: true });
-await cp(join(root, 'src/form.js'), join(output, 'form.js'));
+if (!release) await cp(join(root, 'src/form.js'), join(output, 'form.js'));
 const css = await readFile(join(root, 'src/site.css'), 'utf8');
 await writeFile(join(output, 'site.css'), offline ? css.replaceAll('url(/assets/', 'url(assets/') : css);
 await mkdir(join(output, 'documents'), { recursive: true });
