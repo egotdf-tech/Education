@@ -9,7 +9,7 @@ const content = JSON.parse(await readFile(process.env.BRIDGE_CONTENT ?? join(roo
 const accepted = new Map();
 const types = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8', '.pdf': 'application/pdf'
+  '.css': 'text/css; charset=utf-8', '.pdf': 'application/pdf', '.png': 'image/png', '.webp': 'image/webp'
 };
 
 function reply(response, code, payload) {

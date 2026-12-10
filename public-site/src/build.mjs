@@ -1,135 +1,168 @@
 import { readFile, mkdir, writeFile, cp, readdir } from 'node:fs/promises';
-import { join, resolve, dirname } from 'node:path';
+import { join, resolve, dirname, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const output = resolve(process.argv[2] ?? join(root, 'dist'));
+const args = process.argv.slice(2);
+const offline = args.includes('--offline');
+const output = resolve(args.find(arg => arg !== '--offline') ?? join(root, 'dist'));
+const content = JSON.parse(await readFile(join(root, 'content/site.json'), 'utf8'));
 await mkdir(output, { recursive: true });
 if ((await readdir(output)).length) throw new Error('Для сборки укажите пустой каталог');
-const content = JSON.parse(await readFile(process.env.BRIDGE_CONTENT ?? join(root, 'content/site.json'), 'utf8'));
+
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
 })[char]);
-const paragraphs = (values = []) => values.map(value => '<p>' + escape(value) + '</p>').join('');
-const link = (href, label) => '<a href="' + escape(href) + '">' + escape(label) + '</a>';
-const courseUrl = course => '/courses/' + course.id + '/';
-const profileUrl = teacher => '/sveden/employees/' + teacher.id + '/';
-const sectionUrl = id => '/sveden/' + id + '/';
-const price = course => course.price == null
-  ? 'Стоимость уточняется'
-  : new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB', maximumFractionDigits: 2 }).format(course.price);
-const heading = title => '<h1>' + escape(title) + '</h1>';
-const teachersFor = id => content.teachers.filter(teacher => content.teachingAssignments.some(
-  assignment => assignment.courseId === id && assignment.teacherId === teacher.id
-));
-const sectionNav = '<nav aria-label="Подразделы"><ul>' + Object.entries(content.sections)
-  .map(([id, title]) => '<li>' + link(sectionUrl(id), title) + '</li>').join('') + '</ul></nav>';
-
-for (const records of [content.directions, content.courses, content.teachers, content.documents]) {
-  const ids = records.map(record => record.id);
-  if (new Set(ids).size !== ids.length || ids.some(id => typeof id !== 'string' || !/^[a-z0-9][a-z0-9-]*$/.test(id))) {
-    throw new Error('В модели контента найдены неверные или повторяющиеся идентификаторы');
+const courses = new Map(content.courses.map(course => [course.id, course]));
+const teachers = new Map(content.teachers.map(teacher => [teacher.id, teacher]));
+const directions = new Map(content.directions.map(direction => [direction.id, direction]));
+const documents = new Map(content.documents.map(document => [document.id, document]));
+for (const [index, records] of [[courses, content.courses], [teachers, content.teachers],
+  [directions, content.directions], [documents, content.documents]]) {
+  if (index.size !== records.length || records.some(({ id }) => typeof id !== 'string' || !/^[a-z0-9][a-z0-9-]*$/.test(id))) {
+    throw new Error('Неверные или повторяющиеся идентификаторы');
   }
 }
-for (const course of content.courses) {
-  if (!content.directions.some(direction => direction.id === course.directionId)) throw new Error('Курс без направления: ' + course.id);
+for (const course of courses.values()) {
+  if (!directions.has(course.directionId)) throw new Error('Курс без направления: ' + course.id);
 }
 for (const { courseId, teacherId } of content.teachingAssignments) {
-  if (!content.courses.some(course => course.id === courseId) || !content.teachers.some(teacher => teacher.id === teacherId)) {
-    throw new Error('Неверная связь программы и преподавателя');
-  }
+  if (!courses.has(courseId) || !teachers.has(teacherId)) throw new Error('Неверная связь программы и преподавателя');
 }
+for (const document of documents.values()) {
+  if (!Object.hasOwn(content.sections, document.section)) throw new Error('Неверный подраздел документа: ' + document.id);
+}
+
+const courseUrl = id => '/courses/' + id + '/';
+const profileUrl = id => '/sveden/employees/' + id + '/';
+const sectionUrl = id => '/sveden/' + id + '/';
+const documentUrl = id => '/documents/' + id + '.pdf';
+const anchor = (href, label) => '<a href="' + escape(href) + '">' + escape(label) + '</a>';
+const paragraphs = (values = []) => values.map(value => '<p>' + escape(value) + '</p>').join('');
+const price = ({ price }) => price == null ? 'Стоимость уточняется' : new Intl.NumberFormat('ru-RU', {
+  style: 'currency', currency: 'RUB', maximumFractionDigits: 2
+}).format(price);
+const hours = course => course.hours == null ? '' : course.hours + ' ак. ч.';
+const page = name => readFile(join(root, 'content/pages', name + '.html'), 'utf8');
+const render = (template, values) => template.replace(/{{(\w+)}}/g, (_, key) => {
+  if (!Object.hasOwn(values, key)) throw new Error('Не заполнено поле шаблона: ' + key);
+  return values[key];
+});
+const header = render(await page('header'), { studentPortal: escape(content.studentPortal) });
+const footer = await page('footer');
 
 async function emit(route, title, body) {
   const target = join(output, route, 'index.html');
   await mkdir(dirname(target), { recursive: true });
-  await writeFile(target, '<!doctype html><html lang="ru"><head><meta charset="utf-8">' +
+  const html = '<!doctype html><html lang="ru"><head><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow">' +
     '<title>' + escape(title) + ' · Бридж</title><link rel="stylesheet" href="/site.css"></head><body>' +
-    '<header><div class="frame"><nav aria-label="Основное меню">' + link('/', 'Бридж') + link('/courses/', 'Каталог') +
-    link('/sveden/', 'Сведения об образовательной организации') + link(content.studentPortal, 'Личный кабинет') +
-    '</nav></div></header><main class="frame">' + body + '</main><footer><div class="frame">' +
-    escape(content.organization) + (content.details.phone ? ' · ' + escape(content.details.phone) : '') +
-    '</div></footer></body></html>');
+    header + '<main>' + body + '</main>' + footer + '</body></html>';
+  const portable = html.replace(/(href|src)="(\/[^"\s]*)"/g, (_, attribute, url) => {
+    const [, pathname, suffix] = /^(.*?)([?#].*)?$/.exec(url);
+    const file = pathname.endsWith('/') ? pathname + 'index.html' : pathname;
+    return attribute + '="' + posix.relative(route, file) + (suffix ?? '') + '"';
+  });
+  await writeFile(target, offline ? portable : html);
 }
 
-await emit('/', 'Главная', heading(content.organization) + paragraphs(content.home?.intro) +
-  '<p>' + link('/courses/', 'Каталог программ') + '</p>' +
-  content.directions.map(direction => '<p>' + link('/courses/#' + direction.id, direction.title) + '</p>').join('') +
-  paragraphs(content.home?.teaching));
-await emit('/courses/', 'Каталог программ', heading('Каталог программ') +
-  (content.courses.length ? content.directions.map(direction => '<section id="' + direction.id + '"><h2>' +
-    escape(direction.title) + '</h2><ul>' + content.courses.filter(course => course.directionId === direction.id)
-      .map(course => '<li>' + link(courseUrl(course), course.title) + ' · ' + escape(course.hours) +
-        ' ак. ч. · ' + escape(price(course)) + '</li>').join('') + '</ul></section>').join('')
-    : '<p>Для предпросмотра каталога нужен утверждённый макет с программами.</p>'));
-for (const course of content.courses) {
-  await emit(courseUrl(course), course.title, heading(course.title) +
-    '<p>' + link('/courses/#' + course.directionId, 'К направлению в каталоге') + '</p>' +
-    paragraphs(course.description) +
-    (course.lessons?.length ? '<details><summary>Программа по занятиям</summary><ol>' +
-      course.lessons.map(lesson => '<li>' + escape(lesson) + '</li>').join('') + '</ol></details>' : '') +
-    (teachersFor(course.id).length ? '<h2>Преподаватели</h2><ul>' +
-      teachersFor(course.id).map(teacher => '<li>' + link(profileUrl(teacher), teacher.name) + '</li>').join('') + '</ul>' : '') +
-    '<p>' + escape(price(course)) + ' · ' + link('/apply/?course=' + course.id, 'Узнать о наборе') + '</p>');
+await emit('/', 'Главная', await page('home'));
+
+function catalogGroup(direction) {
+  const cards = content.courses.filter(course => course.directionId === direction.id).map(course =>
+    '<article class="program-card"><h3>' + anchor(courseUrl(course.id), course.title) + '</h3><p>' + escape(course.summary) +
+    '</p><p class="course-price">' + [hours(course), price(course)].filter(Boolean).map(escape).join(' · ') +
+    '</p><a class="program-link" href="' + courseUrl(course.id) + '">Подробнее</a></article>'
+  ).join('');
+  return '<div class="group" id="' + direction.id + '"><h2>' + escape(direction.title) +
+    '</h2><div class="catalog-cards">' + cards + '</div><div class="catalog-photo ' + direction.id + '" aria-hidden="true"></div></div>';
 }
-for (const teacher of content.teachers) {
-  const assignments = content.teachingAssignments.filter(item => item.teacherId === teacher.id);
-  await emit(profileUrl(teacher), teacher.name, heading(teacher.name) +
-    (teacher.photo ? '<img src="' + escape(teacher.photo) + '" alt="' + escape(teacher.name) + '">' : '') +
-    paragraphs(teacher.education) + paragraphs(teacher.experience) +
-    paragraphs([teacher.degree, teacher.academicTitle].filter(Boolean)) +
-    '<ul>' + assignments.map(item => {
-      const course = content.courses.find(record => record.id === item.courseId);
-      return '<li>' + link(courseUrl(course), course.title) + paragraphs(item.disciplines) + paragraphs(item.modules) + '</li>';
-    }).join('') + '</ul>');
+await emit('/courses/', 'Программы ДПО', '<div class="catalog"><div class="catalog-heading"><div class="wrap">' +
+  '<a href="/#directions">К выбору направления</a><h1>Программы ДПО</h1></div></div><div class="wrap section">' +
+  content.directions.map(catalogGroup).join('') + '</div></div>');
+
+for (const course of courses.values()) {
+  const profiles = content.teachingAssignments.filter(item => item.courseId === course.id);
+  const links = profiles.map(item => anchor(profileUrl(item.teacherId), teachers.get(item.teacherId).name));
+  const load = await page('course-' + course.id);
+  await emit(courseUrl(course.id), course.title, render(load, {
+    title: escape(course.title), overview: escape(course.overview), price: escape(price(course)),
+    kind: '<span>' + escape(course.kind) + '</span>' +
+      (course.hours == null ? '' : '<span>' + escape(course.hours) + ' академических часов</span>'),
+    teachers: links.length ? '<p class="course-teachers">Преподаватели · ' + links.join(', ') + '</p>' : ''
+  }));
 }
 
-function documentsFor(id) {
-  return '<ul>' + content.documents.filter(document => document.section === id).map(document =>
-    '<li>' + link('/documents/' + document.id + '.pdf', document.title) +
-    escape([document.date, document.number].filter(Boolean).map(value => ' · ' + value).join('')) +
-    (document.signature ? ' · ' + link('/documents/' + document.id + '.sig', 'Электронная подпись') : '') + '</li>'
-  ).join('') + '</ul>';
+const profiles = new Map();
+for (const teacher of teachers.values()) {
+  const assignments = content.teachingAssignments.filter(item => item.teacherId === teacher.id).map(item =>
+    '<li>' + anchor(courseUrl(item.courseId), courses.get(item.courseId).title) +
+      paragraphs(item.disciplines) + paragraphs(item.modules) + '</li>'
+  ).join('');
+  profiles.set(teacher.id, render(await page('teacher-' + teacher.id), {
+    name: escape(teacher.name), photo: escape(teacher.photo), assignments,
+    academic: [teacher.degree && ['Учёная степень', teacher.degree], teacher.academicTitle && ['Учёное звание', teacher.academicTitle]]
+      .filter(Boolean).map(([field, value]) => '<dt>' + field + '</dt><dd>' + escape(value) + '</dd>').join('')
+  }));
 }
-async function emitSection(route, id) {
-  const title = content.sections[id];
-  const programList = content.officialPrograms.map(program => '<li>' + escape(program.title) +
-    '<ul>' + program.documentIds.map(documentId => {
-      const document = content.documents.find(record => record.id === documentId);
-      if (!document) throw new Error('Документ программы не найден: ' + documentId);
-      return '<li>' + link('/documents/' + document.id + '.pdf', document.title) + '</li>';
-    }).join('') + '</ul></li>').join('');
-  await emit(route, title, heading(title) + '<div class="columns">' + sectionNav + '<div>' +
-    paragraphs(content.officialSections[id]) +
-    (id === 'common' ? '<dl>' + Object.entries(content.details).map(([field, value]) => '<dt>' +
-      escape(field === 'phone' ? 'Телефон' : field) + '</dt><dd>' + escape(value) + '</dd>').join('') + '</dl>' : '') +
-    (id === 'employees' ? '<ul>' + content.teachers.map(teacher =>
-      '<li>' + link(profileUrl(teacher), teacher.name) + '<ul>' + content.courses
-        .filter(course => teachersFor(course.id).includes(teacher))
-        .map(course => '<li>' + link(courseUrl(course), course.title) + '</li>').join('') + '</ul></li>'
-    ).join('') + '</ul>' : '') +
-    (id === 'education' ? '<ul>' + programList + '</ul>' : '') + documentsFor(id) + '</div></div>');
-}
-await emitSection('/sveden/', 'common');
-for (const id of Object.keys(content.sections)) await emitSection(sectionUrl(id), id);
 
-await emit('/apply/', 'Узнать о наборе', heading('Узнать о наборе') +
-  '<p>Тестовая форма. Используйте вымышленные контакты.</p><form id="application">' +
+function sectionNav(current) {
+  return '<nav aria-label="Подразделы сведений"><h2>Подразделы</h2><ul>' + Object.entries(content.sections)
+    .map(([id, title]) => '<li><a href="' + sectionUrl(id) + '"' +
+      (id === current ? ' aria-current="page"' : '') + '>' + escape(title) + '</a></li>').join('') + '</ul></nav>';
+}
+
+async function emitSection(route, id, body, title = content.sections[id]) {
+  await emit(route, title, '<section class="wrap sveden-view"><h1>Сведения об образовательной организации</h1>' +
+    '<div class="sveden-layout">' + sectionNav(id) + '<div><section class="sveden-panel"><h2>' + escape(title) +
+    '</h2>' + body + '</section></div></div></section>');
+}
+
+for (const id of Object.keys(content.sections)) {
+  let body = ['common', 'managers'].includes(id) ? await page('official-' + id) : '';
+  body += paragraphs(content.officialSections[id]);
+  if (id === 'employees') {
+    for (const teacher of teachers.values()) {
+      body += profiles.get(teacher.id) + '<p>' + anchor(profileUrl(teacher.id), 'Открыть профиль') + '</p>';
+    }
+  }
+  if (id === 'education') {
+    for (const program of content.officialPrograms) {
+      body += '<h3>' + escape(program.title) + '</h3><ul>' + program.documentIds.map(documentId => {
+        if (!documents.has(documentId)) throw new Error('Документ программы не найден: ' + documentId);
+        return '<li>' + anchor(documentUrl(documentId), documents.get(documentId).title) + '</li>';
+      }).join('') + '</ul>';
+    }
+  }
+  for (const document of documents.values()) {
+    if (document.section !== id) continue;
+    body += '<p>' + anchor(documentUrl(document.id), document.title) +
+      [document.date, document.number].filter(Boolean).map(value => ' · ' + escape(value)).join('') +
+      (document.signature ? ' · ' + anchor('/documents/' + document.id + '.sig', 'Электронная подпись') : '') + '</p>';
+  }
+  await emitSection(sectionUrl(id), id, body);
+  if (id === 'common') await emitSection('/sveden/', id, body);
+}
+for (const teacher of teachers.values()) {
+  await emitSection(profileUrl(teacher.id), 'employees', profiles.get(teacher.id), 'Профиль преподавателя');
+}
+
+await emit('/apply/', 'Узнать о наборе', '<section class="wrap section"><h1>Узнать о наборе</h1>' +
+  (offline ? '<p>В этом просмотре форму можно заполнить. Отправка доступна в серверном предпросмотре.</p>' :
+    '<p>Тестовая форма. Используйте вымышленные контакты.</p>') + '<form id="application">' +
   '<label>Программа<select name="course" required><option value="">Выберите программу</option>' +
   content.courses.map(course => '<option value="' + course.id + '">' + escape(course.title) + '</option>').join('') +
   '</select></label><label>Имя<input name="name" required maxlength="100"></label>' +
   '<label>Электронная почта<input type="email" name="email" required maxlength="254"></label>' +
-  '<button>Отправить тестовую заявку</button><p role="status"></p></form><script src="/form.js" defer></script>');
-const assets = join(root, 'content/assets');
-try {
-  await cp(assets, join(output, 'assets'), { recursive: true });
-} catch (error) {
-  if (error.code !== 'ENOENT') throw error;
-}
-for (const filename of ['site.css', 'form.js']) await cp(join(root, 'src', filename), join(output, filename));
-if (content.documents.length) await mkdir(join(output, 'documents'), { recursive: true });
-for (const document of content.documents) {
+  '<button class="button"' + (offline ? ' disabled' : '') + '>Отправить тестовую заявку</button><p role="status"></p></form></section>' +
+  '<script src="/form.js" defer></script>');
+
+await cp(join(root, 'content/assets'), join(output, 'assets'), { recursive: true });
+await cp(join(root, 'src/form.js'), join(output, 'form.js'));
+const css = await readFile(join(root, 'src/site.css'), 'utf8');
+await writeFile(join(output, 'site.css'), offline ? css.replaceAll('url(/assets/', 'url(assets/') : css);
+await mkdir(join(output, 'documents'), { recursive: true });
+for (const document of documents.values()) {
   for (const ext of document.signature ? ['pdf', 'sig'] : ['pdf']) {
     await cp(join(root, 'content/documents', document.id + '.' + ext), join(output, 'documents', document.id + '.' + ext));
   }
