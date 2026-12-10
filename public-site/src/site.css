@@ -1,0 +1,14 @@
+* { box-sizing: border-box; }
+body { margin: 0; color: #242323; background: #fff; font: 1rem/1.6 system-ui, sans-serif; }
+.frame { max-width: 70rem; margin-inline: auto; padding: 1.25rem; }
+header, footer { background: #f3f3f3; }
+header nav { display: flex; flex-wrap: wrap; gap: .75rem 1.5rem; }
+a { color: #234976; text-underline-offset: .15em; }
+h1 { line-height: 1.15; overflow-wrap: anywhere; }
+img { max-width: 100%; height: auto; }
+.columns { display: grid; grid-template-columns: minmax(0, 20rem) minmax(0, 1fr); gap: 2rem; }
+ul { padding-left: 1.3rem; }
+form { max-width: 28rem; display: grid; gap: 1rem; }
+label { display: grid; gap: .25rem; }
+input, select, button { font: inherit; padding: .5rem; }
+@media (max-width: 48rem) { .columns { grid-template-columns: 1fr; gap: .75rem; } }
