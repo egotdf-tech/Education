@@ -1,0 +1,78 @@
+CREATE TABLE administrators (
+    id SMALLINT UNSIGNED PRIMARY KEY,
+    login VARCHAR(60) NOT NULL UNIQUE,
+    password_hash VARCHAR(255) NOT NULL
+) ENGINE=InnoDB;
+
+CREATE TABLE login_attempts (
+    bucket BINARY(32) PRIMARY KEY,
+    attempts INT UNSIGNED NOT NULL,
+    expires_at DATETIME NOT NULL,
+    INDEX (expires_at)
+) ENGINE=InnoDB;
+
+CREATE TABLE students (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    full_name VARCHAR(180) NOT NULL,
+    birth_date DATE NOT NULL,
+    INDEX (full_name, birth_date)
+) ENGINE=InnoDB;
+
+CREATE TABLE education_records (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    student_id BIGINT UNSIGNED NOT NULL,
+    level ENUM('vocational', 'higher') NOT NULL,
+    education_status ENUM('completed', 'in_progress') NOT NULL,
+    verified_at DATETIME NOT NULL,
+    verified_by SMALLINT UNSIGNED NOT NULL,
+    FOREIGN KEY (student_id) REFERENCES students(id),
+    FOREIGN KEY (verified_by) REFERENCES administrators(id),
+    UNIQUE (student_id, id)
+) ENGINE=InnoDB;
+
+CREATE TABLE programs (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    code VARCHAR(20) NOT NULL UNIQUE
+) ENGINE=InnoDB;
+
+CREATE TABLE program_revisions (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    program_id BIGINT UNSIGNED NOT NULL,
+    revision INT UNSIGNED NOT NULL,
+    title VARCHAR(180) NOT NULL,
+    kind ENUM('advanced', 'retraining') NOT NULL,
+    hours SMALLINT UNSIGNED NOT NULL,
+    approved_on DATE NOT NULL,
+    UNIQUE (program_id, revision),
+    FOREIGN KEY (program_id) REFERENCES programs(id)
+) ENGINE=InnoDB;
+
+CREATE TABLE training_groups (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    revision_id BIGINT UNSIGNED NOT NULL,
+    code VARCHAR(40) NOT NULL UNIQUE,
+    starts_on DATE NOT NULL,
+    ends_on DATE NOT NULL,
+    FOREIGN KEY (revision_id) REFERENCES program_revisions(id)
+) ENGINE=InnoDB;
+
+CREATE TABLE enrollments (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    student_id BIGINT UNSIGNED NOT NULL,
+    group_id BIGINT UNSIGNED NOT NULL,
+    education_record_id BIGINT UNSIGNED NOT NULL,
+    financing ENUM('student', 'employer', 'bridge') NOT NULL,
+    status ENUM('draft', 'review', 'enrolled', 'studying', 'completed', 'expelled') NOT NULL DEFAULT 'draft',
+    UNIQUE (student_id, group_id),
+    FOREIGN KEY (student_id, education_record_id) REFERENCES education_records(student_id, id),
+    FOREIGN KEY (group_id) REFERENCES training_groups(id)
+) ENGINE=InnoDB;
+
+CREATE TABLE audit_events (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    actor_id SMALLINT UNSIGNED NOT NULL,
+    action VARCHAR(40) NOT NULL,
+    entity_id BIGINT UNSIGNED NOT NULL,
+    occurred_at DATETIME NOT NULL,
+    FOREIGN KEY (actor_id) REFERENCES administrators(id)
+) ENGINE=InnoDB;
