@@ -1,5 +1,5 @@
 {
-  "organization": "ООО «Бридж»",
+  "organization": "ООО \"БРИДЖ\"",
   "publicDomain": "brigecorp.ru",
   "studentPortal": "https://study.brigecorp.ru/",
   "sections": {
@@ -154,10 +154,13 @@
   "documents": [
     {
       "id": "license-register-extract",
-      "section": "common",
       "title": "Скачать выписку из реестра лицензий (PDF)",
       "date": "2026-12-09",
-      "number": "Л035-01215-72/01377131"
+      "number": "Л035-01215-72/01377131",
+      "sections": [
+        "common",
+        "document"
+      ]
     }
   ],
   "officialSections": {}

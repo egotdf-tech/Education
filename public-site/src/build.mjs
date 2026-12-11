@@ -32,7 +32,9 @@ for (const { courseId, teacherId } of content.teachingAssignments) {
   if (!courses.has(courseId) || !teachers.has(teacherId)) throw new Error('Неверная связь программы и преподавателя');
 }
 for (const document of documents.values()) {
-  if (!Object.hasOwn(content.sections, document.section)) throw new Error('Неверный подраздел документа: ' + document.id);
+  if (!document.sections?.length || document.sections.some(id => !Object.hasOwn(content.sections, id))) {
+    throw new Error('Неверный подраздел документа: ' + document.id);
+  }
 }
 
 const courseUrl = id => '/courses/' + id + '/';
@@ -59,7 +61,7 @@ async function emit(route, title, body) {
   const html = '<!doctype html><html lang="ru"><head><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width, initial-scale=1">' +
     (release ? '' : '<meta name="robots" content="noindex,nofollow">') +
-    '<title>' + escape(title) + ' · Бридж</title><link rel="stylesheet" href="/site.css"></head><body>' +
+    '<title>' + escape(title) + ' · ' + escape(content.organization) + '</title><link rel="stylesheet" href="/site.css"></head><body>' +
     header + '<main>' + body + '</main>' + footer + '</body></html>';
   const portable = html.replace(/(href|src)="(\/[^"\s]*)"/g, (_, attribute, url) => {
     const [, pathname, suffix] = /^(.*?)([?#].*)?$/.exec(url);
@@ -139,7 +141,7 @@ for (const id of Object.keys(content.sections)) {
     }
   }
   for (const document of documents.values()) {
-    if (document.section !== id) continue;
+    if (!document.sections.includes(id)) continue;
     body += '<p>' + anchor(documentUrl(document.id), document.title) +
       [document.date, document.number].filter(Boolean).map(value => ' · ' + escape(value)).join('') +
       (document.signature ? ' · ' + anchor('/documents/' + document.id + '.sig', 'Электронная подпись') : '') + '</p>';
