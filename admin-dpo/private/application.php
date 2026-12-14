@@ -245,6 +245,11 @@ $reviewTransitions = [
 $weekdays = ['1' => 'Пн', '2' => 'Вт', '3' => 'Ср', '4' => 'Чт', '5' => 'Пт', '6' => 'Сб', '7' => 'Вс'];
 $actor = $_SESSION['actor'] ?? null;
 $actor = $actor && query('SELECT id FROM administrators WHERE id = ?', [$actor])->fetchColumn() ? $actor : null;
+if ($actor && ($_GET['tab'] ?? '') === 'attendance') {
+    require __DIR__ . '/attendance.php';
+    return;
+}
+
 $errorMessage = '';
 $editId = filter_var($_GET['student'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
 $destination = '/';
@@ -831,6 +836,7 @@ if ($actor && ($_GET['tab'] ?? '') === 'print' && $groupId && http_response_code
                     <td><?= h(substr($lesson['starts_at'], 0, 5)) ?>–<?= h(substr($lesson['ends_at'], 0, 5)) ?></td>
                     <td><?= h($lesson['topic']) ?></td><td><?= h($lesson['academic_hours']) ?></td>
                     <td class="lesson-actions">
+                        <a href="/?group=<?= h($groupId) ?>&amp;tab=attendance&amp;lesson=<?= h($lesson['id']) ?>">Посещаемость</a><br>
                         <a href="<?= h($schedulePath . '&lesson=' . $lesson['id'] . '#lesson-form') ?>">Редактировать</a>
                         <?= form('lesson.remove', 'Убрать из расписания', $groupInput .
                             '<input type="hidden" name="lesson_id" value="' . h($lesson['id']) . '">', $schedulePath) ?>
