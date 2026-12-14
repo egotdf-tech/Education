@@ -172,6 +172,10 @@ $enrollmentStatuses = [
     'completed' => 'Завершил обучение',
     'expelled' => 'Отчислен',
 ];
+$reviewTransitions = [
+    'enrollment.request_review' => ['from' => 'draft', 'to' => 'review', 'label' => 'На проверку'],
+    'enrollment.return_to_draft' => ['from' => 'review', 'to' => 'draft', 'label' => 'Вернуть в черновики'],
+];
 $actor = $_SESSION['actor'] ?? null;
 $actor = $actor && query('SELECT id FROM administrators WHERE id = ?', [$actor])->fetchColumn() ? $actor : null;
 $errorMessage = '';
@@ -223,6 +227,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         $db->beginTransaction();
         $entityId = null;
+        $changedGroupId = null;
         switch ($action) {
             case 'student.create':
                 query('INSERT INTO students (full_name, birth_date) VALUES (?, ?)', studentDetails());
@@ -276,11 +281,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 query('INSERT INTO enrollments (student_id, group_id, education_record_id, financing) VALUES (?, ?, ?, ?)',
                     [$student, number('group_id'), $education, choice('financing', $financing)]);
                 break;
+            case 'enrollment.request_review':
+            case 'enrollment.return_to_draft':
+                $enrollmentId = number('enrollment_id');
+                $groupId = number('group_id');
+                $transition = $reviewTransitions[$action];
+                $changed = query('UPDATE enrollments SET status = ? WHERE id = ? AND group_id = ? AND status = ?',
+                    [$transition['to'], $enrollmentId, $groupId, $transition['from']])->rowCount();
+                if ($changed !== 1) {
+                    throw new DomainException('Запись недоступна или её статус уже изменился. Откройте карточку группы заново.');
+                }
+                $entityId = $enrollmentId;
+                $changedGroupId = $groupId;
+                $destination = '/?group=' . $groupId . '#enrollment-' . $enrollmentId;
+                break;
             default:
                 throw new DomainException('Неизвестное действие.');
         }
         audit($actor, $action, $entityId ?? (int) $db->lastInsertId());
         $db->commit();
+        if ($changedGroupId !== null && ($_SESSION['group_filter']['group_id'] ?? null) === $changedGroupId) {
+            $_SESSION['group_filter']['status'] = '';
+        }
         go($destination);
     } catch (DomainException | PDOException $error) {
         if ($db->inTransaction()) {
@@ -299,7 +321,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 ?><!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ДПО · ООО "БРИДЖ"</title><link rel="stylesheet" href="/workspace-bright.css"></head>
+<title>ДПО · ООО "БРИДЖ"</title><link rel="stylesheet" href="/workspace-bright.css?v=review"></head>
 <body><main>
 <header class="workspace-header">
     <div>
@@ -349,7 +371,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $selectedGroup = $groupRows[$groupId] ?? null;
     $roster = [];
     if ($selectedGroup) {
-        $roster = query('SELECT e.student_id, s.full_name, e.status, e.financing, r.level, r.education_status
+        $roster = query('SELECT e.id, e.student_id, s.full_name, e.status, e.financing, r.level, r.education_status
             FROM enrollments e
             JOIN students s ON s.id = e.student_id
             JOIN education_records r ON r.student_id = e.student_id AND r.id = e.education_record_id
@@ -394,14 +416,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <div class="roster-scroll" role="region" aria-labelledby="roster-title" tabindex="0">
         <table class="roster-table" aria-labelledby="roster-title">
             <thead><tr>
-                <th scope="col">Слушатель</th><th scope="col">Статус</th><th scope="col">Образование</th><th scope="col">Финансирование</th>
+                <th scope="col">Слушатель</th><th scope="col">Статус</th><th scope="col">Образование</th><th scope="col">Финансирование</th><th scope="col">Действие</th>
             </tr></thead>
             <tbody><?php foreach ($visibleRoster as $member): ?>
-                <tr>
+                <tr id="enrollment-<?= h($member['id']) ?>">
                     <th scope="row"><a href="/?student=<?= h($member['student_id']) ?>#student-edit"><?= h($member['full_name']) ?></a></th>
                     <td><span class="enrollment-status status-<?= h($member['status']) ?>"><?= h($enrollmentStatuses[$member['status']]) ?></span></td>
                     <td><?= h($levels[$member['level']]) ?><br><span class="muted"><?= h($educationStatuses[$member['education_status']]) ?></span></td>
                     <td><?= h($financing[$member['financing']]) ?></td>
+                    <td><?php foreach ($reviewTransitions as $reviewAction => $transition) {
+                        if ($member['status'] === $transition['from']) {
+                            echo form($reviewAction, $transition['label'], $groupInput .
+                                '<input type="hidden" name="enrollment_id" value="' . h($member['id']) . '">');
+                        }
+                    } ?></td>
                 </tr>
             <?php endforeach ?></tbody>
         </table>
