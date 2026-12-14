@@ -230,3 +230,11 @@ li + li { margin-top: .5rem; }
 .entry-documents { margin-top: .5rem; min-width: 10rem; overflow-wrap: anywhere; }
 .entry-documents summary { cursor: pointer; color: #185646; font-weight: 650; }
 .entry-documents p, .entry-documents form { font-size: .88rem; }
+.group-tabs { margin: 0 0 1.5rem; border-bottom: 1px solid var(--line); }
+.group-tabs a { padding: .5rem .75rem; }
+.group-tabs [aria-current] { border-radius: .45rem .45rem 0 0; background: #d3b4ff; color: #292038; font-weight: 750; text-decoration: none; }
+.schedule-totals { display: flex; flex-wrap: wrap; gap: .75rem; margin-bottom: 1.5rem; }
+.schedule-totals div { min-width: 8rem; padding: .5rem .85rem; border-radius: .55rem; background: #ece5d1; }
+.schedule-totals dd { margin: 0; font-size: 1.3rem; font-weight: 750; }
+.lesson-form { margin-top: 1.4rem; }
+.lesson-form h4 { margin: 0 0 .6rem; }

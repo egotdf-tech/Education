@@ -62,9 +62,9 @@ function csrf(): string
     return '<input type="hidden" name="csrf" value="' . h($_SESSION['csrf']) . '">';
 }
 
-function form(string $action, string $label, string $fields = ''): string
+function form(string $action, string $label, string $fields = '', string $target = '/'): string
 {
-    return '<form method="post" action="/">' . csrf() . '<input type="hidden" name="action" value="' . h($action) .
+    return '<form method="post" action="' . h($target) . '">' . csrf() . '<input type="hidden" name="action" value="' . h($action) .
         '">' . $fields . '<button>' . h($label) . '</button></form>';
 }
 
@@ -105,6 +105,15 @@ function mascot(string $variant): string
 {
     return '<span class="mascot mascot--' . h($variant) . '" aria-hidden="true">' .
         '<span class="mascot-body"><span class="mascot-face"></span></span></span>';
+}
+
+function timeField(string $name): string
+{
+    $value = field($name, 5);
+    if (!preg_match('/\A(?:[01][0-9]|2[0-3]):[0-5][0-9]\z/', $value)) {
+        throw new DomainException('Укажите время в формате ЧЧ:ММ.');
+    }
+    return $value . ':00';
 }
 
 function prettyDate(string $date): string
@@ -182,6 +191,7 @@ $errorMessage = '';
 $editId = filter_var($_GET['student'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
 $destination = '/';
 $groupId = filter_var($_GET['group'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+$scheduleTab = ($_GET['tab'] ?? '') === 'schedule';
 if ($actor && array_key_exists('group', $_GET) &&
     (!$groupId || query('SELECT id FROM training_groups WHERE id = ?', [$groupId])->fetchColumn() === false)) {
     http_response_code(404);
@@ -281,6 +291,49 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 query('INSERT INTO enrollments (student_id, group_id, education_record_id, financing) VALUES (?, ?, ?, ?)',
                     [$student, number('group_id'), $education, choice('financing', $financing)]);
                 break;
+            case 'lesson.create':
+            case 'lesson.update':
+                $lessonGroupId = number('group_id');
+                $groupPeriod = query('SELECT starts_on, ends_on FROM training_groups WHERE id = ? FOR UPDATE',
+                    [$lessonGroupId])->fetch();
+                if (!$groupPeriod) {
+                    throw new DomainException('Группа не найдена.');
+                }
+                $day = dateField('lesson_on');
+                if ($day < $groupPeriod['starts_on'] || $day > $groupPeriod['ends_on']) {
+                    throw new DomainException('Дата занятия должна входить в период обучения группы.');
+                }
+                $start = timeField('starts_at');
+                $end = timeField('ends_at');
+                if ($start >= $end) {
+                    throw new DomainException('Окончание занятия должно быть позже начала.');
+                }
+                $lessonId = $action === 'lesson.update' ? number('lesson_id') : 0;
+                if ($lessonId) {
+                    $existing = query('SELECT id FROM group_lessons WHERE id = ? AND group_id = ?',
+                        [$lessonId, $lessonGroupId])->fetchColumn();
+                    if ($existing === false) {
+                        throw new DomainException('Занятие в этой группе не найдено.');
+                    }
+                }
+                $overlap = query('SELECT id FROM group_lessons WHERE group_id = ? AND lesson_on = ?
+                    AND starts_at < ? AND ends_at > ? AND id <> ? LIMIT 1',
+                    [$lessonGroupId, $day, $end, $start, $lessonId])->fetchColumn();
+                if ($overlap !== false) {
+                    throw new DomainException('Это время пересекается с другим занятием группы.');
+                }
+                $values = [$day, $start, $end, field('topic'), number('academic_hours', 65535)];
+                if ($lessonId) {
+                    query('UPDATE group_lessons SET lesson_on = ?, starts_at = ?, ends_at = ?, topic = ?, academic_hours = ?
+                        WHERE id = ? AND group_id = ?', [...$values, $lessonId, $lessonGroupId]);
+                } else {
+                    query('INSERT INTO group_lessons (lesson_on, starts_at, ends_at, topic, academic_hours, group_id)
+                        VALUES (?, ?, ?, ?, ?, ?)', [...$values, $lessonGroupId]);
+                    $lessonId = (int) $db->lastInsertId();
+                }
+                $entityId = $lessonId;
+                $destination = '/?group=' . $lessonGroupId . '&tab=schedule#lesson-' . $lessonId;
+                break;
             case 'enrollment.confirm':
                 $enrollmentId = number('enrollment_id');
                 $groupId = number('group_id');
@@ -347,7 +400,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 ?><!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ДПО · ООО "БРИДЖ"</title><link rel="stylesheet" href="/workspace-bright.css?v=confirm"></head>
+<title>ДПО · ООО "БРИДЖ"</title><link rel="stylesheet" href="/workspace-bright.css?v=schedule"></head>
 <body><main>
 <header class="workspace-header">
     <div>
@@ -383,8 +436,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $educationStatuses[$row['education_status']];
     }
     $revisions = [];
+    $revisionHours = [];
     foreach (query('SELECT r.id, p.code, r.title, r.revision, r.hours FROM program_revisions r
         JOIN programs p ON p.id = r.program_id ORDER BY p.code, r.revision DESC') as $row) {
+        $revisionHours[$row['id']] = (int) $row['hours'];
         $revisions[$row['id']] = $row['code'] . ' · ' . $row['title'] . ' · ред. ' . $row['revision'] . ' · ' . $row['hours'] . ' ч.';
     }
     $groups = [];
@@ -396,7 +451,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
     $selectedGroup = $groupRows[$groupId] ?? null;
     $roster = [];
-    if ($selectedGroup) {
+    if ($selectedGroup && !$scheduleTab) {
         $roster = query('SELECT e.id, e.student_id, s.full_name, e.status, e.financing, r.level, r.education_status,
             c.basis_type, c.basis_number, c.basis_on, c.order_number, c.order_on
             FROM enrollments e
@@ -431,6 +486,60 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         <a class="action-link" href="/?enroll_group=<?= h($groupId) ?>#enrollments">Создать черновик зачисления</a>
     </div>
 
+    <nav class="group-tabs" aria-label="Разделы группы">
+        <a href="/?group=<?= h($groupId) ?>"<?= !$scheduleTab ? ' aria-current="page"' : '' ?>>Состав</a>
+        <a href="/?group=<?= h($groupId) ?>&amp;tab=schedule"<?= $scheduleTab ? ' aria-current="page"' : '' ?>>Расписание</a>
+    </nav>
+    <?php if ($scheduleTab):
+        $lessons = query('SELECT id, lesson_on, starts_at, ends_at, topic, academic_hours FROM group_lessons
+            WHERE group_id = ? ORDER BY lesson_on, starts_at, id', [$groupId])->fetchAll();
+        $planned = array_sum(array_column($lessons, 'academic_hours'));
+        $expected = $revisionHours[$selectedGroup['revision_id']];
+        $difference = $expected - $planned;
+        $schedulePath = '/?group=' . $groupId . '&tab=schedule';
+        $lessonEdit = filter_var($_GET['lesson'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        $lessonOptions = array_column($lessons, null, 'id');
+        $editingLesson = $lessonOptions[$lessonEdit] ?? null;
+        $lessonInput = $editingLesson ? '<input type="hidden" name="lesson_id" value="' . h($editingLesson['id']) . '">' : '';
+    ?>
+    <div class="section-banner"><h3 id="schedule-title">Расписание группы</h3>
+        <div class="section-sticker section-sticker--lime">У хаоса появился календарь <?= mascot('blob') ?></div>
+    </div>
+    <p>Время Екатеринбурга · академические часы</p>
+    <dl class="schedule-totals">
+        <div><dt>По программе</dt><dd><?= h($expected) ?></dd></div>
+        <div><dt>Запланировано</dt><dd><?= h($planned) ?></dd></div>
+        <div><dt><?= $difference < 0 ? 'Сверх программы' : 'Осталось' ?></dt><dd><?= h(abs($difference)) ?></dd></div>
+    </dl>
+    <?php if ($difference < 0): ?><p class="error" role="status">В расписании больше часов, чем в редакции программы.</p><?php endif ?>
+    <?php if ($lessons): ?>
+        <div class="roster-scroll" role="region" aria-labelledby="schedule-title" tabindex="0">
+        <table class="roster-table" aria-labelledby="schedule-title">
+            <thead><tr><th scope="col">Дата</th><th scope="col">Время</th><th scope="col">Тема</th><th scope="col">Ак. ч.</th><th scope="col">Действие</th></tr></thead>
+            <tbody><?php foreach ($lessons as $lesson): ?>
+                <tr id="lesson-<?= h($lesson['id']) ?>">
+                    <th scope="row"><?= h(prettyDate($lesson['lesson_on'])) ?></th>
+                    <td><?= h(substr($lesson['starts_at'], 0, 5)) ?>–<?= h(substr($lesson['ends_at'], 0, 5)) ?></td>
+                    <td><?= h($lesson['topic']) ?></td><td><?= h($lesson['academic_hours']) ?></td>
+                    <td><a href="<?= h($schedulePath . '&lesson=' . $lesson['id'] . '#lesson-form') ?>">Редактировать</a></td>
+                </tr>
+            <?php endforeach ?></tbody>
+        </table>
+        </div>
+    <?php else: ?><p>В расписании пока нет занятий.</p><?php endif ?>
+    <div class="lesson-form" id="lesson-form">
+        <h4><?= $editingLesson ? 'Редактировать занятие' : 'Добавить занятие' ?></h4>
+        <?= form($editingLesson ? 'lesson.update' : 'lesson.create', $editingLesson ? 'Сохранить занятие' : 'Добавить занятие',
+            $groupInput . $lessonInput .
+            input('lesson_on', 'Дата занятия', 'date', 10, $editingLesson['lesson_on'] ?? '') .
+            input('starts_at', 'Начало', 'time', 5, substr($editingLesson['starts_at'] ?? '', 0, 5)) .
+            input('ends_at', 'Окончание', 'time', 5, substr($editingLesson['ends_at'] ?? '', 0, 5)) .
+            input('topic', 'Тема', 'text', 180, $editingLesson['topic'] ?? '') .
+            input('academic_hours', 'Академические часы', 'number', 5, (string) ($editingLesson['academic_hours'] ?? '')),
+            $schedulePath . ($editingLesson ? '&lesson=' . $editingLesson['id'] : '')) ?>
+        <?php if ($editingLesson): ?><p><a href="<?= h($schedulePath) ?>">Отмена</a></p><?php endif ?>
+    </div>
+    <?php else: ?>
     <h3 id="roster-title" class="roster-title"><span aria-hidden="true">✦</span> Состав группы</h3>
     <div class="roster-filters">
         <?= form('group.filter', 'Найти', $groupInput .
@@ -487,6 +596,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     </div>
     <?php elseif ($roster): ?><p>По выбранным условиям слушателей нет.</p>
     <?php else: ?><p>В этой группе пока нет записей о зачислении.</p><?php endif ?>
+    <?php endif ?>
 </section>
 <?php else:
     $enrollGroup = filter_var($_GET['enroll_group'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
