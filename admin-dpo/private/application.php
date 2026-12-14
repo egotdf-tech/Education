@@ -140,8 +140,10 @@ function scheduleDates(string $first, string $last, array $weekdays, array $peri
 
 function scheduleConflicts(int $groupId, array $dates, string $start, string $end, int $except = 0): array
 {
-    $hits = query('SELECT DISTINCT lesson_on FROM group_lessons WHERE group_id = ? AND lesson_on BETWEEN ? AND ?
-        AND starts_at < ? AND ends_at > ? AND id <> ?',
+    $hits = query('SELECT DISTINCT l.lesson_on FROM group_lessons l
+        LEFT JOIN lesson_cancellations c ON c.lesson_id = l.id
+        WHERE l.group_id = ? AND l.lesson_on BETWEEN ? AND ?
+        AND l.starts_at < ? AND l.ends_at > ? AND l.id <> ? AND c.lesson_id IS NULL',
         [$groupId, $dates[0], $dates[count($dates) - 1], $end, $start, $except])->fetchAll(PDO::FETCH_COLUMN);
     return array_fill_keys(array_intersect($dates, $hits), true);
 }
@@ -298,6 +300,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $entityId = null;
         $changedGroupId = null;
         $savedBatch = false;
+        $scheduleMessage = null;
         switch ($action) {
             case 'student.create':
                 query('INSERT INTO students (full_name, birth_date) VALUES (?, ?)', studentDetails());
@@ -370,7 +373,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
                 $lessonId = $action === 'lesson.update' ? number('lesson_id') : 0;
                 if ($lessonId) {
-                    $existing = query('SELECT id FROM group_lessons WHERE id = ? AND group_id = ?',
+                    $existing = query('SELECT l.id FROM group_lessons l LEFT JOIN lesson_cancellations c ON c.lesson_id = l.id
+                        WHERE l.id = ? AND l.group_id = ? AND c.lesson_id IS NULL',
                         [$lessonId, $lessonGroupId])->fetchColumn();
                     if ($existing === false) {
                         throw new DomainException('Занятие в этой группе не найдено.');
@@ -390,6 +394,42 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
                 $entityId = $lessonId;
                 $destination = '/?group=' . $lessonGroupId . '&tab=schedule#lesson-' . $lessonId;
+                break;
+            case 'lesson.remove':
+            case 'lesson.restore':
+                $lessonGroupId = number('group_id');
+                $lessonId = number('lesson_id');
+                $period = query('SELECT starts_on, ends_on FROM training_groups WHERE id = ? FOR UPDATE',
+                    [$lessonGroupId])->fetch();
+                $lesson = $period ? query('SELECT l.lesson_on, l.starts_at, l.ends_at, c.lesson_id AS cancelled
+                    FROM group_lessons l LEFT JOIN lesson_cancellations c ON c.lesson_id = l.id
+                    WHERE l.id = ? AND l.group_id = ?', [$lessonId, $lessonGroupId])->fetch() : false;
+                if (!$lesson) {
+                    throw new DomainException('Занятие в этой группе не найдено.');
+                }
+                if ($action === 'lesson.remove') {
+                    if ($lesson['cancelled'] !== null) {
+                        throw new DomainException('Занятие уже убрано из расписания.');
+                    }
+                    query('INSERT INTO lesson_cancellations (lesson_id, cancelled_by, cancelled_at) VALUES (?, ?, UTC_TIMESTAMP())',
+                        [$lessonId, $actor]);
+                    $scheduleMessage = 'Занятие убрано. Его можно восстановить из списка убранных занятий.';
+                } else {
+                    if ($lesson['cancelled'] === null) {
+                        throw new DomainException('Занятие уже есть в расписании.');
+                    }
+                    $day = $lesson['lesson_on'];
+                    if ($day < $period['starts_on'] || $day > $period['ends_on']) {
+                        throw new DomainException('Дата убранного занятия больше не входит в период группы.');
+                    }
+                    if (scheduleConflicts($lessonGroupId, [$day], $lesson['starts_at'], $lesson['ends_at'], $lessonId)) {
+                        throw new DomainException('Это время уже занято. Перенесите другое занятие, чтобы восстановить это.');
+                    }
+                    query('DELETE FROM lesson_cancellations WHERE lesson_id = ?', [$lessonId]);
+                    $scheduleMessage = 'Занятие восстановлено в расписании.';
+                }
+                $entityId = $lessonId;
+                $destination = '/?group=' . $lessonGroupId . '&tab=schedule#schedule-status';
                 break;
             case 'lesson.batch_save':
                 $batchGroup = number('group_id');
@@ -461,6 +501,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         audit($actor, $action, $entityId ?? (int) $db->lastInsertId());
         $db->commit();
+        if ($scheduleMessage !== null) {
+            $_SESSION['schedule_message'] = $scheduleMessage;
+        }
         if ($savedBatch) {
             unset($_SESSION['schedule_preview']);
         }
@@ -485,7 +528,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 ?><!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ДПО · ООО "БРИДЖ"</title><link rel="stylesheet" href="/workspace-bright.css?v=generator-feedback"></head>
+<title>ДПО · ООО "БРИДЖ"</title><link rel="stylesheet" href="/workspace-bright.css?v=lesson-undo"></head>
 <body><main>
 <header class="workspace-header">
     <div>
@@ -578,8 +621,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         <a href="/?group=<?= h($groupId) ?>&amp;tab=schedule"<?= $scheduleTab ? ' aria-current="page"' : '' ?>>Расписание</a>
     </nav>
     <?php if ($scheduleTab):
-        $lessons = query('SELECT id, lesson_on, starts_at, ends_at, topic, academic_hours FROM group_lessons
-            WHERE group_id = ? ORDER BY lesson_on, starts_at, id', [$groupId])->fetchAll();
+        $lessonRows = query('SELECT l.id, l.lesson_on, l.starts_at, l.ends_at, l.topic, l.academic_hours,
+            c.lesson_id AS cancelled
+            FROM group_lessons l LEFT JOIN lesson_cancellations c ON c.lesson_id = l.id
+            WHERE l.group_id = ? ORDER BY l.lesson_on, l.starts_at, l.id', [$groupId])->fetchAll();
+        $lessons = array_filter($lessonRows, static fn(array $lesson): bool => $lesson['cancelled'] === null);
+        $cancelledLessons = array_filter($lessonRows, static fn(array $lesson): bool => $lesson['cancelled'] !== null);
+        $scheduleMessage = $_SESSION['schedule_message'] ?? '';
+        unset($_SESSION['schedule_message']);
         $planned = array_sum(array_column($lessons, 'academic_hours'));
         $expected = $revisionHours[$selectedGroup['revision_id']];
         $difference = $expected - $planned;
@@ -625,6 +674,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         <div class="section-sticker section-sticker--lime">У хаоса появился календарь <?= mascot('blob') ?></div>
     </div>
     <p>Время Екатеринбурга · академические часы</p>
+    <?php if ($scheduleMessage !== ''): ?><p class="notice" id="schedule-status" role="status"><?= h($scheduleMessage) ?></p><?php endif ?>
     <dl class="schedule-totals">
         <div><dt>По программе</dt><dd><?= h($expected) ?></dd></div>
         <div><dt>Запланировано</dt><dd><?= h($planned) ?></dd></div>
@@ -640,12 +690,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     <th scope="row"><?= h(prettyDate($lesson['lesson_on'])) ?></th>
                     <td><?= h(substr($lesson['starts_at'], 0, 5)) ?>–<?= h(substr($lesson['ends_at'], 0, 5)) ?></td>
                     <td><?= h($lesson['topic']) ?></td><td><?= h($lesson['academic_hours']) ?></td>
-                    <td><a href="<?= h($schedulePath . '&lesson=' . $lesson['id'] . '#lesson-form') ?>">Редактировать</a></td>
+                    <td class="lesson-actions">
+                        <a href="<?= h($schedulePath . '&lesson=' . $lesson['id'] . '#lesson-form') ?>">Редактировать</a>
+                        <?= form('lesson.remove', 'Убрать из расписания', $groupInput .
+                            '<input type="hidden" name="lesson_id" value="' . h($lesson['id']) . '">', $schedulePath) ?>
+                    </td>
                 </tr>
             <?php endforeach ?></tbody>
         </table>
         </div>
     <?php else: ?><p>В расписании пока нет занятий.</p><?php endif ?>
+    <?php if ($cancelledLessons): ?>
+        <details class="removed-lessons"<?= ($_POST['action'] ?? '') === 'lesson.restore' ? ' open' : '' ?>>
+            <summary>Убранные занятия · <?= h(count($cancelledLessons)) ?></summary>
+            <ul><?php foreach ($cancelledLessons as $lesson): ?>
+                <li><?= h(prettyDate($lesson['lesson_on'])) ?> ·
+                    <?= h(substr($lesson['starts_at'], 0, 5)) ?>–<?= h(substr($lesson['ends_at'], 0, 5)) ?> ·
+                    <?= h($lesson['topic']) ?>
+                    <?= form('lesson.restore', 'Восстановить', $groupInput .
+                        '<input type="hidden" name="lesson_id" value="' . h($lesson['id']) . '">', $schedulePath) ?>
+                </li>
+            <?php endforeach ?></ul>
+        </details>
+    <?php endif ?>
     <details class="schedule-generator" id="schedule-generator"<?= $preview || $generatorSubmitted ? ' open' : '' ?>>
         <summary>Составить расписание по дням недели</summary>
         <?= form('lesson.batch_preview', 'Показать даты',

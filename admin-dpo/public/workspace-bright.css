@@ -249,3 +249,10 @@ li + li { margin-top: .5rem; }
 .schedule-preview li + li { margin: 0; }
 .schedule-generator { scroll-margin-top: 1rem; }
 .generator-error { margin: 0; border-left: .25rem solid #a93c2a; font-weight: 650; }
+.lesson-actions form { margin-top: .35rem; }
+.lesson-actions button { background: transparent; color: #842e20; border-color: #bca39b; }
+.lesson-actions button:hover { background: #f9e3df; }
+.removed-lessons { margin: 1rem 0; }
+.removed-lessons summary { cursor: pointer; color: #482265; font-weight: 650; }
+.removed-lessons li > form { display: inline-flex; margin-left: .5rem; }
+.removed-lessons li button { font-size: .85rem; padding: .2rem .55rem; }
