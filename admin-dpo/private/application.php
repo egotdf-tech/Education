@@ -551,17 +551,20 @@ if ($actor && ($_GET['tab'] ?? '') === 'print' && $groupId && http_response_code
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Расписание группы <?= h($printGroup['code']) ?> · ООО "БРИДЖ"</title>
-    <link rel="stylesheet" href="/workspace-bright.css?v=print-schedule">
+    <link rel="stylesheet" href="/schedule-sheet.css?v=2">
 </head>
 <body class="schedule-print-page">
 <main class="schedule-sheet">
     <div class="schedule-print-tools">
         <a href="/?group=<?= h($groupId) ?>&amp;tab=schedule#schedule-title">← К расписанию</a>
-        <p>Для печати или сохранения в PDF нажмите Ctrl+P или ⌘+P</p>
+        <p><kbd>Ctrl</kbd> + <kbd>P</kbd> или <kbd>⌘</kbd> + <kbd>P</kbd> · Печать или сохранение в PDF</p>
     </div>
+    <article class="schedule-document">
     <div class="schedule-sheet-heading">
-        <p>ООО "БРИДЖ"</p>
-        <h1>Расписание занятий</h1>
+        <div class="document-title">
+            <p class="document-brand">ООО "БРИДЖ"</p>
+            <h1>Расписание занятий</h1>
+        </div>
         <dl>
             <div><dt>Группа</dt><dd><?= h($printGroup['code']) ?></dd></div>
             <div><dt>Программа</dt><dd><?= h($printGroup['title']) ?> · ред. <?= h($printGroup['revision']) ?></dd></div>
@@ -584,7 +587,16 @@ if ($actor && ($_GET['tab'] ?? '') === 'print' && $groupId && http_response_code
         </tbody>
     </table>
     <?php else: ?><p>В расписании пока нет занятий.</p><?php endif ?>
-    <p class="schedule-sheet-total"><strong>Запланировано <?= h($printHours) ?> из <?= h($printGroup['hours']) ?> ак. ч.</strong></p>
+    <p class="schedule-sheet-total">Запланировано <strong><?= h($printHours) ?></strong> из <?= h($printGroup['hours']) ?> ак. ч.</p>
+    <section class="schedule-approval" aria-labelledby="schedule-approval-heading">
+        <h2 id="schedule-approval-heading">Утверждение расписания</h2>
+        <div class="approval-lines">
+            <span>Должность и ФИО</span>
+            <span>Подпись</span>
+            <span>Дата</span>
+        </div>
+    </section>
+    </article>
 </main>
 </body>
 </html>
