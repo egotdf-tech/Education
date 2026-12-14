@@ -101,6 +101,12 @@ function studentDetails(?int $except = null): array
     return [$name, $birth];
 }
 
+function mascot(string $variant): string
+{
+    return '<span class="mascot mascot--' . h($variant) . '" aria-hidden="true">' .
+        '<span class="mascot-body"><span class="mascot-face"></span></span></span>';
+}
+
 function prettyDate(string $date): string
 {
     return (new DateTimeImmutable($date))->format('d.m.Y');
@@ -293,15 +299,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 ?><!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ДПО · ООО "БРИДЖ"</title><link rel="stylesheet" href="/site.css"></head>
+<title>ДПО · ООО "БРИДЖ"</title><link rel="stylesheet" href="/workspace-bright.css"></head>
 <body><main>
 <header class="workspace-header">
     <div>
         <p class="workspace-brand"><span class="brand-mark" aria-hidden="true">✦</span> ООО "БРИДЖ"</p>
         <h1>Административная система ДПО</h1>
-        <?php if ($actor): ?><p class="workspace-note">Большое дело складывается из маленьких шагов.</p><?php endif ?>
+        <?php if ($actor): ?><p class="workspace-note">Один шаг — уже движение</p><?php endif ?>
     </div>
-    <?php if ($actor) echo form('logout', 'Выйти'); ?>
+    <?php if ($actor) { echo mascot('bolt'); echo form('logout', 'Выйти'); } ?>
 </header>
 <p class="notice">Тестовый контур. Используйте вымышленные данные.</p>
 <?php if ($errorMessage !== '') echo '<p class="error" role="alert">' . h($errorMessage) . '</p>'; ?>
@@ -364,7 +370,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $filterActive = $nameFilter !== '' || $statusFilter !== '';
 ?>
 <p class="back-link"><a href="/#programs">← Все группы</a></p>
-<section class="group-panel" id="group-details" aria-labelledby="group-name">
+<section class="group-panel mascot-panel" id="group-details" aria-labelledby="group-name">
+    <div class="section-sticker section-sticker--purple">Собираем команду <?= mascot('blob') ?></div>
     <div class="group-heading">
         <div>
             <h2 id="group-name">Группа <?= h($selectedGroup['code']) ?></h2>
@@ -406,7 +413,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $enrollGroup = filter_var($_GET['enroll_group'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
 ?>
 <nav aria-label="Разделы"><a href="#students">Слушатели</a><a href="#programs">Программы и группы</a><a href="#enrollments">Зачисление</a></nav>
-<section id="students"><h2>Слушатели</h2>
+<section id="students" class="mascot-panel">
+<div class="section-banner"><h2>Слушатели</h2><div class="section-sticker section-sticker--pink">У каждой строки есть человек <?= mascot('eye') ?></div></div>
 <div class="columns"><div><h3>Новая карточка</h3><?= form('student.create', 'Создать карточку',
     input('full_name', 'ФИО') . input('birth_date', 'Дата рождения', 'date') .
     '<label class="checkbox"><input type="checkbox" name="confirm_duplicate" value="yes">Создать отдельную карточку при совпадении</label>') ?></div>
@@ -432,7 +440,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 <p><a href="/#student-list">Отмена</a></p>
 <?php endif ?>
 </section>
-<section id="programs"><h2>Программы и группы</h2>
+<section id="programs" class="mascot-panel">
+<div class="section-banner"><h2>Программы и группы</h2><div class="section-sticker section-sticker--purple">Даже хаосу можно выдать расписание <?= mascot('blob') ?></div></div>
 <div class="columns"><div><h3>Редакция программы</h3><?= form('revision.create', 'Создать редакцию',
     input('code', 'Код программы', 'text', 20) . input('title', 'Название') . select('kind', 'Вид ДПО', $kinds) .
     input('hours', 'Академические часы', 'number') . input('approved_on', 'Дата утверждения', 'date')) ?></div>
@@ -450,7 +459,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 <p id="group-details" role="status">Группа не найдена. Выберите группу в списке.</p>
 <?php endif ?>
 </section>
-<section id="enrollments"><h2>Зачисление</h2>
+<section id="enrollments" class="mascot-panel">
+<div class="section-banner"><h2>Зачисление</h2><div class="section-sticker section-sticker--lime">Начать можно с черновика <?= mascot('bolt') ?></div></div>
 <?= form('enrollment.create', 'Создать черновик', select('education_id', 'Проверенное основание приёма', $education) .
     select('group_id', 'Группа', $groups, $enrollGroup ?: null) . select('financing', 'Финансирование', $financing)) ?>
 <?php $rows = query("SELECT student_id, group_id, financing FROM enrollments WHERE status = 'draft' ORDER BY id DESC")->fetchAll(); ?>
