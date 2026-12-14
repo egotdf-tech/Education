@@ -281,6 +281,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 query('INSERT INTO enrollments (student_id, group_id, education_record_id, financing) VALUES (?, ?, ?, ?)',
                     [$student, number('group_id'), $education, choice('financing', $financing)]);
                 break;
+            case 'enrollment.confirm':
+                $enrollmentId = number('enrollment_id');
+                $groupId = number('group_id');
+                $entry = query("SELECT e.financing, r.verified_at FROM enrollments e
+                    JOIN education_records r ON r.student_id = e.student_id AND r.id = e.education_record_id
+                    WHERE e.id = ? AND e.group_id = ? AND e.status = 'review' FOR UPDATE",
+                    [$enrollmentId, $groupId])->fetch();
+                if (!$entry || !$entry['verified_at']) {
+                    throw new DomainException('Для подтверждения запись должна быть на проверке и иметь проверенное образование.');
+                }
+                $basisType = $entry['financing'] === 'bridge' ? 'bridge_document' : 'contract';
+                $basisOn = dateField('basis_on');
+                $orderOn = dateField('order_on');
+                $today = new DateTimeImmutable('today', new DateTimeZone('Asia/Yekaterinburg'));
+                if ($basisOn > $orderOn || $orderOn > $today->format('Y-m-d')) {
+                    throw new DomainException('Дата приказа должна быть не раньше основания и не позже сегодняшнего дня.');
+                }
+                query('INSERT INTO enrollment_confirmations
+                    (enrollment_id, basis_type, basis_number, basis_on, order_number, order_on, confirmed_by, confirmed_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())',
+                    [$enrollmentId, $basisType, field('basis_number', 80), $basisOn, field('order_number', 80), $orderOn, $actor]);
+                query("UPDATE enrollments SET status = 'enrolled' WHERE id = ?", [$enrollmentId]);
+                $entityId = $enrollmentId;
+                $changedGroupId = $groupId;
+                $destination = '/?group=' . $groupId . '#enrollment-' . $enrollmentId;
+                break;
             case 'enrollment.request_review':
             case 'enrollment.return_to_draft':
                 $enrollmentId = number('enrollment_id');
@@ -321,7 +347,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 ?><!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ДПО · ООО "БРИДЖ"</title><link rel="stylesheet" href="/workspace-bright.css?v=review"></head>
+<title>ДПО · ООО "БРИДЖ"</title><link rel="stylesheet" href="/workspace-bright.css?v=confirm"></head>
 <body><main>
 <header class="workspace-header">
     <div>
@@ -371,10 +397,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $selectedGroup = $groupRows[$groupId] ?? null;
     $roster = [];
     if ($selectedGroup) {
-        $roster = query('SELECT e.id, e.student_id, s.full_name, e.status, e.financing, r.level, r.education_status
+        $roster = query('SELECT e.id, e.student_id, s.full_name, e.status, e.financing, r.level, r.education_status,
+            c.basis_type, c.basis_number, c.basis_on, c.order_number, c.order_on
             FROM enrollments e
             JOIN students s ON s.id = e.student_id
             JOIN education_records r ON r.student_id = e.student_id AND r.id = e.education_record_id
+            LEFT JOIN enrollment_confirmations c ON c.enrollment_id = e.id
             WHERE e.group_id = ? ORDER BY s.full_name, s.id', [$groupId])->fetchAll();
     }
 ?>
@@ -424,12 +452,35 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     <td><span class="enrollment-status status-<?= h($member['status']) ?>"><?= h($enrollmentStatuses[$member['status']]) ?></span></td>
                     <td><?= h($levels[$member['level']]) ?><br><span class="muted"><?= h($educationStatuses[$member['education_status']]) ?></span></td>
                     <td><?= h($financing[$member['financing']]) ?></td>
-                    <td><?php foreach ($reviewTransitions as $reviewAction => $transition) {
+                    <td>
+                    <?php
+                    $entryInput = $groupInput . '<input type="hidden" name="enrollment_id" value="' . h($member['id']) . '">';
+                    foreach ($reviewTransitions as $reviewAction => $transition) {
                         if ($member['status'] === $transition['from']) {
-                            echo form($reviewAction, $transition['label'], $groupInput .
-                                '<input type="hidden" name="enrollment_id" value="' . h($member['id']) . '">');
+                            echo form($reviewAction, $transition['label'], $entryInput);
                         }
-                    } ?></td>
+                    }
+                    ?>
+                    <?php if ($member['status'] === 'review'): ?>
+                        <details class="entry-documents">
+                            <summary>Подтвердить зачисление</summary>
+                            <p>Укажите реквизиты уже оформленных документов.</p>
+                            <?php $basisLabel = $member['financing'] === 'bridge' ? 'основания приёма' : 'договора'; ?>
+                            <?= form('enrollment.confirm', 'Сохранить зачисление', $entryInput .
+                                input('basis_number', 'Номер ' . $basisLabel, 'text', 80) .
+                                input('basis_on', 'Дата ' . $basisLabel, 'date') .
+                                input('order_number', 'Номер приказа', 'text', 80) .
+                                input('order_on', 'Дата приказа', 'date')) ?>
+                        </details>
+                    <?php elseif ($member['order_number'] !== null): ?>
+                        <details class="entry-documents">
+                            <summary>Реквизиты</summary>
+                            <p><?= $member['basis_type'] === 'contract' ? 'Договор' : 'Основание приёма' ?>
+                            № <?= h($member['basis_number']) ?> от <?= h(prettyDate($member['basis_on'])) ?></p>
+                            <p>Приказ № <?= h($member['order_number']) ?> от <?= h(prettyDate($member['order_on'])) ?></p>
+                        </details>
+                    <?php endif ?>
+                    </td>
                 </tr>
             <?php endforeach ?></tbody>
         </table>
