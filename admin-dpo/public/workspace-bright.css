@@ -247,3 +247,5 @@ li + li { margin-top: .5rem; }
 .schedule-preview h4 { margin: 0; }
 .schedule-preview ul { display: flex; flex-wrap: wrap; gap: .4rem 1rem; padding-left: 1.15rem; }
 .schedule-preview li + li { margin: 0; }
+.schedule-generator { scroll-margin-top: 1rem; }
+.generator-error { margin: 0; border-left: .25rem solid #a93c2a; font-weight: 650; }

@@ -223,6 +223,8 @@ $editId = filter_var($_GET['student'] ?? null, FILTER_VALIDATE_INT, ['options' =
 $destination = '/';
 $groupId = filter_var($_GET['group'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
 $scheduleTab = ($_GET['tab'] ?? '') === 'schedule';
+$previewSubmitted = $scheduleTab && ($_POST['action'] ?? '') === 'lesson.batch_preview';
+$generatorSubmitted = $previewSubmitted || ($scheduleTab && ($_POST['action'] ?? '') === 'lesson.batch_save');
 if ($actor && array_key_exists('group', $_GET) &&
     (!$groupId || query('SELECT id FROM training_groups WHERE id = ?', [$groupId])->fetchColumn() === false)) {
     http_response_code(404);
@@ -276,7 +278,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $days = $_POST['weekdays'] ?? [];
             if (!is_array($days) || count($days) < 1 || count($days) > 7 ||
                 array_filter($days, static fn($day): bool => !is_string($day) || !isset($weekdays[$day]))) {
-                throw new DomainException('Выберите один или несколько дней недели.');
+                throw new DomainException('Отметьте хотя бы один день недели.');
             }
             $first = dateField('first_on');
             $last = dateField('last_on');
@@ -483,7 +485,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 ?><!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ДПО · ООО "БРИДЖ"</title><link rel="stylesheet" href="/workspace-bright.css?v=generator"></head>
+<title>ДПО · ООО "БРИДЖ"</title><link rel="stylesheet" href="/workspace-bright.css?v=generator-feedback"></head>
 <body><main>
 <header class="workspace-header">
     <div>
@@ -494,7 +496,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <?php if ($actor) { echo mascot('bolt'); echo form('logout', 'Выйти'); } ?>
 </header>
 <p class="notice">Тестовый контур. Используйте вымышленные данные.</p>
-<?php if ($errorMessage !== '') echo '<p class="error" role="alert">' . h($errorMessage) . '</p>'; ?>
+<?php if ($errorMessage !== '' && !($generatorSubmitted && $actor && $groupId)) {
+    echo '<p class="error" role="alert">' . h($errorMessage) . '</p>';
+} ?>
 <?php if (!$actor): ?>
 <section class="login"><h2>Вход</h2><?= form('login', 'Войти', input('login', 'Логин', 'text', 60) . input('password', 'Пароль', 'password', 72)) ?></section>
 <?php else:
@@ -587,9 +591,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $preview = $_SESSION['schedule_preview'] ?? null;
         $preview = ($preview['group'] ?? null) === $groupId ? $preview : null;
         $conflicts = $preview ? scheduleConflicts($groupId, $preview['dates'], $preview['start'], $preview['end']) : [];
-        $weekdayInputs = '<fieldset class="weekday-choices"><legend>Дни недели</legend>';
+        $generatorError = $generatorSubmitted ? $errorMessage : '';
+        $generatorTarget = $schedulePath . '#schedule-generator';
+        $generatorValues = [
+            'first_on' => $preview['first'] ?? $selectedGroup['starts_on'],
+            'last_on' => $preview['last'] ?? $selectedGroup['ends_on'],
+            'starts_at' => substr($preview['start'] ?? '', 0, 5),
+            'ends_at' => substr($preview['end'] ?? '', 0, 5),
+            'topic' => $preview['topic'] ?? '',
+            'academic_hours' => (string) ($preview['hours'] ?? ''),
+        ];
+        $chosenDays = $preview['weekdays'] ?? [];
+        if ($previewSubmitted && $generatorError !== '') {
+            foreach ($generatorValues as $key => $default) {
+                $value = $_POST[$key] ?? null;
+                if (is_string($value) && strlen($value) <= 720) {
+                    $generatorValues[$key] = $value;
+                }
+            }
+            $chosenDays = is_array($_POST['weekdays'] ?? null) ? $_POST['weekdays'] : [];
+        }
+        $weekdayInputs = '<fieldset class="weekday-choices"' .
+            ($generatorError !== '' ? ' aria-describedby="schedule-generator-error"' : '') .
+            '><legend>Дни недели</legend>';
         foreach ($weekdays as $day => $name) {
-            $checked = in_array((string) $day, $preview['weekdays'] ?? [], true) ? ' checked' : '';
+            $checked = in_array((string) $day, $chosenDays, true) ? ' checked' : '';
             $weekdayInputs .= '<label><input type="checkbox" name="weekdays[]" value="' . h($day) . '"' .
                 $checked . '> ' . h($name) . '</label>';
         }
@@ -620,17 +646,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         </table>
         </div>
     <?php else: ?><p>В расписании пока нет занятий.</p><?php endif ?>
-    <details class="schedule-generator"<?= $preview || ($_POST['action'] ?? '') === 'lesson.batch_preview' ? ' open' : '' ?>>
+    <details class="schedule-generator" id="schedule-generator"<?= $preview || $generatorSubmitted ? ' open' : '' ?>>
         <summary>Составить расписание по дням недели</summary>
         <?= form('lesson.batch_preview', 'Показать даты',
             $groupInput . $weekdayInputs .
-            input('first_on', 'Дата начала', 'date', 10, $preview['first'] ?? $selectedGroup['starts_on']) .
-            input('last_on', 'Дата окончания', 'date', 10, $preview['last'] ?? $selectedGroup['ends_on']) .
-            input('starts_at', 'Начало каждого занятия', 'time', 5, substr($preview['start'] ?? '', 0, 5)) .
-            input('ends_at', 'Окончание каждого занятия', 'time', 5, substr($preview['end'] ?? '', 0, 5)) .
-            input('topic', 'Общая тема', 'text', 180, $preview['topic'] ?? '') .
-            input('academic_hours', 'Академические часы на занятие', 'number', 5, (string) ($preview['hours'] ?? '')),
-            $schedulePath) ?>
+            ($generatorError !== '' ? '<p class="error generator-error" id="schedule-generator-error" role="alert">' .
+                h($generatorError) . '</p>' : '') .
+            input('first_on', 'Дата начала', 'date', 10, $generatorValues['first_on']) .
+            input('last_on', 'Дата окончания', 'date', 10, $generatorValues['last_on']) .
+            input('starts_at', 'Начало каждого занятия', 'time', 5, $generatorValues['starts_at']) .
+            input('ends_at', 'Окончание каждого занятия', 'time', 5, $generatorValues['ends_at']) .
+            input('topic', 'Тема для всех создаваемых занятий', 'text', 180, $generatorValues['topic']) .
+            input('academic_hours', 'Академические часы на занятие', 'number', 5, $generatorValues['academic_hours']),
+            $generatorTarget) ?>
         <?php if ($preview):
             $previewHours = count($preview['dates']) * $preview['hours']; ?>
             <div class="schedule-preview" id="schedule-preview">
@@ -647,7 +675,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     <p class="error" role="status">Измените дни или время, чтобы убрать пересечения.</p>
                 <?php else:
                     echo form('lesson.batch_save', 'Сохранить список занятий', $groupInput .
-                        '<input type="hidden" name="preview_token" value="' . h($preview['token']) . '">', $schedulePath);
+                        '<input type="hidden" name="preview_token" value="' . h($preview['token']) . '">', $generatorTarget);
                 endif ?>
             </div>
         <?php endif ?>
