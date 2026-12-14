@@ -74,11 +74,13 @@ function input(string $name, string $label, string $type = 'text', int $max = 18
     return '<label>' . h($label) . '<input name="' . h($name) . '" type="' . h($type) . '" value="' . h($value) . '"' . $limit . ' required></label>';
 }
 
-function select(string $name, string $label, array $options): string
+function select(string $name, string $label, array $options, int|string|null $selected = null): string
 {
-    $markup = '<label>' . h($label) . '<select name="' . h($name) . '" required><option value="">Выберите</option>';
+    $required = array_key_exists('', $options) ? '>' : ' required><option value="">Выберите</option>';
+    $markup = '<label>' . h($label) . '<select name="' . h($name) . '"' . $required;
     foreach ($options as $key => $value) {
-        $markup .= '<option value="' . h($key) . '">' . h($value) . '</option>';
+        $active = (string) $key === (string) $selected ? ' selected' : '';
+        $markup .= '<option value="' . h($key) . '"' . $active . '>' . h($value) . '</option>';
     }
     return $markup . '</select></label>';
 }
@@ -196,13 +198,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             session_regenerate_id(true);
             go();
         }
-        if ($action === 'student.search') {
+        if (in_array($action, ['student.search', 'group.filter'], true)) {
             $search = $_POST['search'] ?? '';
             if (!is_string($search) || strlen($search) > 720 || !preg_match('/\A.{0,180}\z/us', $search)) {
                 throw new DomainException('Введите до 180 символов для поиска.');
             }
-            $_SESSION['student_search'] = trim($search);
-            go('/#student-list');
+            if ($action === 'student.search') {
+                $_SESSION['student_search'] = trim($search);
+                go('/#student-list');
+            }
+            $filterGroup = number('group_id');
+            $filterStatus = $_POST['status'] ?? '';
+            if ($filterStatus !== '' && (!is_string($filterStatus) || !isset($enrollmentStatuses[$filterStatus]))) {
+                throw new DomainException('Выберите допустимый статус.');
+            }
+            $_SESSION['group_filter'] = ['group_id' => $filterGroup, 'search' => trim($search), 'status' => $filterStatus];
+            go('/?group=' . $filterGroup . '#group-details');
         }
         $db->beginTransaction();
         $entityId = null;
@@ -332,6 +343,61 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             WHERE e.group_id = ? ORDER BY s.full_name, s.id', [$groupId])->fetchAll();
     }
 ?>
+<?php if ($selectedGroup):
+    $filter = $_SESSION['group_filter'] ?? [];
+    $filter = ($filter['group_id'] ?? null) === $groupId ? $filter : [];
+    $nameFilter = $filter['search'] ?? '';
+    $statusFilter = $filter['status'] ?? '';
+    $pattern = '/' . preg_quote($nameFilter, '/') . '/iu';
+    $visibleRoster = array_values(array_filter($roster, static fn(array $member): bool =>
+        ($statusFilter === '' || $member['status'] === $statusFilter) &&
+        ($nameFilter === '' || preg_match($pattern, $member['full_name']) === 1)
+    ));
+    $groupInput = '<input type="hidden" name="group_id" value="' . h($groupId) . '">';
+    $filterActive = $nameFilter !== '' || $statusFilter !== '';
+?>
+<p class="back-link"><a href="/#programs">← Все группы</a></p>
+<section class="group-panel" id="group-details" aria-labelledby="group-name">
+    <div class="group-heading">
+        <div>
+            <h2 id="group-name">Группа <?= h($selectedGroup['code']) ?></h2>
+            <p><?= h($revisions[$selectedGroup['revision_id']]) ?></p>
+            <p><?= h(prettyDate($selectedGroup['starts_on'])) ?> – <?= h(prettyDate($selectedGroup['ends_on'])) ?></p>
+        </div>
+        <a class="action-link" href="/?enroll_group=<?= h($groupId) ?>#enrollments">Создать черновик зачисления</a>
+    </div>
+
+    <h3 id="roster-title">Состав группы</h3>
+    <div class="roster-filters">
+        <?= form('group.filter', 'Найти', $groupInput .
+            '<label>ФИО слушателя<input name="search" maxlength="180" value="' . h($nameFilter) . '"></label>' .
+            select('status', 'Статус', ['' => 'Все статусы'] + $enrollmentStatuses, $statusFilter)) ?>
+        <?php if ($filterActive) echo form('group.filter', 'Сбросить', $groupInput); ?>
+    </div>
+
+    <p class="roster-count">Показано <?= h(count($visibleRoster)) ?> из <?= h(count($roster)) ?></p>
+    <?php if ($visibleRoster): ?>
+    <div class="roster-scroll" role="region" aria-labelledby="roster-title" tabindex="0">
+        <table class="roster-table" aria-labelledby="roster-title">
+            <thead><tr>
+                <th scope="col">Слушатель</th><th scope="col">Статус</th><th scope="col">Образование</th><th scope="col">Финансирование</th>
+            </tr></thead>
+            <tbody><?php foreach ($visibleRoster as $member): ?>
+                <tr>
+                    <th scope="row"><a href="/?student=<?= h($member['student_id']) ?>#student-edit"><?= h($member['full_name']) ?></a></th>
+                    <td><span class="enrollment-status"><?= h($enrollmentStatuses[$member['status']]) ?></span></td>
+                    <td><?= h($levels[$member['level']]) ?><br><span class="muted"><?= h($educationStatuses[$member['education_status']]) ?></span></td>
+                    <td><?= h($financing[$member['financing']]) ?></td>
+                </tr>
+            <?php endforeach ?></tbody>
+        </table>
+    </div>
+    <?php elseif ($roster): ?><p>По выбранным условиям слушателей нет.</p>
+    <?php else: ?><p>В этой группе пока нет записей о зачислении.</p><?php endif ?>
+</section>
+<?php else:
+    $enrollGroup = filter_var($_GET['enroll_group'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+?>
 <nav aria-label="Разделы"><a href="#students">Слушатели</a><a href="#programs">Программы и группы</a><a href="#enrollments">Зачисление</a></nav>
 <section id="students"><h2>Слушатели</h2>
 <div class="columns"><div><h3>Новая карточка</h3><?= form('student.create', 'Создать карточку',
@@ -373,31 +439,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
  · <?= h(prettyDate($groupRows[$id]['starts_on'])) ?> – <?= h(prettyDate($groupRows[$id]['ends_on'])) ?></li>
 <?php endforeach ?></ul>
 <?php endif ?>
-<?php if ($selectedGroup): ?>
-<div id="group-details">
-<h3>Группа <?= h($selectedGroup['code']) ?></h3>
-<p><?= h($revisions[$selectedGroup['revision_id']]) ?><br>
-<?= h(prettyDate($selectedGroup['starts_on'])) ?> – <?= h(prettyDate($selectedGroup['ends_on'])) ?></p>
-<h4>Состав группы</h4>
-<?php if ($roster): ?>
-<p>Записей в группе: <?= h(count($roster)) ?></p>
-<ul><?php foreach ($roster as $member): ?>
-<li>
-<a href="/?student=<?= h($member['student_id']) ?>#student-edit"><?= h($member['full_name']) ?></a>
- · <?= h($enrollmentStatuses[$member['status']]) ?>
-<br>Образование: <?= h($levels[$member['level']]) ?> · <?= h($educationStatuses[$member['education_status']]) ?>
-<br>Финансирование: <?= h($financing[$member['financing']]) ?>
-</li>
-<?php endforeach ?></ul>
-<?php else: ?><p>В этой группе пока нет записей о зачислении.</p><?php endif ?>
-</div>
-<?php elseif (array_key_exists('group', $_GET)): ?>
+<?php if (array_key_exists('group', $_GET)): ?>
 <p id="group-details" role="status">Группа не найдена. Выберите группу в списке.</p>
 <?php endif ?>
 </section>
 <section id="enrollments"><h2>Зачисление</h2>
 <?= form('enrollment.create', 'Создать черновик', select('education_id', 'Проверенное основание приёма', $education) .
-    select('group_id', 'Группа', $groups) . select('financing', 'Финансирование', $financing)) ?>
+    select('group_id', 'Группа', $groups, $enrollGroup ?: null) . select('financing', 'Финансирование', $financing)) ?>
 <?php $rows = query("SELECT student_id, group_id, financing FROM enrollments WHERE status = 'draft' ORDER BY id DESC")->fetchAll(); ?>
 <?php if ($rows): ?><h3>Черновики</h3><ul><?php foreach ($rows as $row): ?>
 <li><?= h($students[$row['student_id']]) ?><br>
@@ -405,5 +453,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 <br><?= h($financing[$row['financing']]) ?></li>
 <?php endforeach ?></ul><?php endif ?>
 </section>
+<?php endif ?>
 <?php endif ?>
 </main></body></html>

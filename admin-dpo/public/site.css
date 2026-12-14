@@ -19,3 +19,20 @@ input, select, button { font: inherit; max-width: 100%; min-width: 0; padding: .
 button { justify-self: start; color: #fff; background: #354b46; border: 1px solid transparent; border-radius: .35rem; cursor: pointer; }
 :focus-visible { outline: 3px solid #27726b; outline-offset: 3px; }
 li + li { margin-top: .5rem; }
+
+.back-link { margin: 1.25rem 0 .5rem; }
+.group-panel { padding: clamp(1rem, 3vw, 2rem); }
+.group-heading { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 1rem; margin-bottom: 1.5rem; }
+.group-heading h2 { margin-bottom: .35rem; font-size: clamp(1.5rem, 3vw, 2rem); }
+.group-heading p { margin: .2rem 0; color: #43514f; overflow-wrap: anywhere; }
+.action-link { display: inline-block; padding: .5rem .75rem; background: #354b46; color: #fff; border-radius: .35rem; text-decoration: none; }
+.roster-filters { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; }
+.roster-filters form { display: flex; flex-wrap: wrap; align-items: end; max-width: 100%; gap: .75rem; }
+.roster-filters input { width: min(100%, 16rem); }
+.roster-count, .muted { color: #43514f; }
+.roster-scroll { max-width: 100%; overflow-x: auto; }
+.roster-table { width: 100%; min-width: 36rem; border-collapse: separate; border-spacing: 0; text-align: left; }
+.roster-table th, .roster-table td { vertical-align: top; padding: .75rem; border-bottom: 1px solid #d6dbdd; }
+.roster-table thead th { background: #edf2f0; }
+.roster-table tbody th { background: #fff; position: sticky; left: 0; min-width: 9rem; max-width: 16rem; overflow-wrap: anywhere; }
+.enrollment-status { display: inline-block; border-radius: .3rem; padding: .12rem .45rem; color: #2b4941; background: #e4ece9; }
