@@ -156,11 +156,24 @@ $levels = ['vocational' => 'Среднее профессиональное', 'h
 $educationStatuses = ['completed' => 'Получено', 'in_progress' => 'Обучение продолжается'];
 $kinds = ['advanced' => 'Повышение квалификации', 'retraining' => 'Профессиональная переподготовка'];
 $financing = ['student' => 'Слушатель', 'employer' => 'Работодатель', 'bridge' => 'ООО "БРИДЖ"'];
+$enrollmentStatuses = [
+    'draft' => 'Черновик',
+    'review' => 'На проверке',
+    'enrolled' => 'Зачислен',
+    'studying' => 'Обучается',
+    'completed' => 'Завершил обучение',
+    'expelled' => 'Отчислен',
+];
 $actor = $_SESSION['actor'] ?? null;
 $actor = $actor && query('SELECT id FROM administrators WHERE id = ?', [$actor])->fetchColumn() ? $actor : null;
 $errorMessage = '';
 $editId = filter_var($_GET['student'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
 $destination = '/';
+$groupId = filter_var($_GET['group'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+if ($actor && array_key_exists('group', $_GET) &&
+    (!$groupId || query('SELECT id FROM training_groups WHERE id = ?', [$groupId])->fetchColumn() === false)) {
+    http_response_code(404);
+}
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $provided = $_POST['csrf'] ?? null;
@@ -303,9 +316,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $revisions[$row['id']] = $row['code'] . ' · ' . $row['title'] . ' · ред. ' . $row['revision'] . ' · ' . $row['hours'] . ' ч.';
     }
     $groups = [];
+    $groupRows = [];
     foreach (query('SELECT id, code, revision_id, starts_on, ends_on FROM training_groups ORDER BY starts_on DESC, id DESC') as $row) {
         $groups[$row['id']] = $row['code'] . ' · ' . $revisions[$row['revision_id']] . ' · ' .
             prettyDate($row['starts_on']) . ' – ' . prettyDate($row['ends_on']);
+        $groupRows[$row['id']] = $row;
+    }
+    $selectedGroup = $groupRows[$groupId] ?? null;
+    $roster = [];
+    if ($selectedGroup) {
+        $roster = query('SELECT e.student_id, s.full_name, e.status, e.financing, r.level, r.education_status
+            FROM enrollments e
+            JOIN students s ON s.id = e.student_id
+            JOIN education_records r ON r.student_id = e.student_id AND r.id = e.education_record_id
+            WHERE e.group_id = ? ORDER BY s.full_name, s.id', [$groupId])->fetchAll();
     }
 ?>
 <nav aria-label="Разделы"><a href="#students">Слушатели</a><a href="#programs">Программы и группы</a><a href="#enrollments">Зачисление</a></nav>
@@ -341,14 +365,44 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     input('hours', 'Академические часы', 'number') . input('approved_on', 'Дата утверждения', 'date')) ?></div>
 <div><h3>Новая группа</h3><?= form('group.create', 'Создать группу', select('revision_id', 'Редакция программы', $revisions) .
     input('code', 'Номер группы', 'text', 40) . input('starts_on', 'Начало', 'date') . input('ends_on', 'Окончание', 'date')) ?></div></div>
-<?php if ($groups): ?><ul><?php foreach ($groups as $group): ?><li><?= h($group) ?></li><?php endforeach ?></ul><?php endif ?>
+<?php if ($groups): ?>
+<h3>Список групп</h3>
+<ul><?php foreach ($groups as $id => $group): ?>
+<li><a href="/?group=<?= h($id) ?>#group-details"><?= h($groupRows[$id]['code']) ?></a>
+ · <?= h($revisions[$groupRows[$id]['revision_id']]) ?>
+ · <?= h(prettyDate($groupRows[$id]['starts_on'])) ?> – <?= h(prettyDate($groupRows[$id]['ends_on'])) ?></li>
+<?php endforeach ?></ul>
+<?php endif ?>
+<?php if ($selectedGroup): ?>
+<div id="group-details">
+<h3>Группа <?= h($selectedGroup['code']) ?></h3>
+<p><?= h($revisions[$selectedGroup['revision_id']]) ?><br>
+<?= h(prettyDate($selectedGroup['starts_on'])) ?> – <?= h(prettyDate($selectedGroup['ends_on'])) ?></p>
+<h4>Состав группы</h4>
+<?php if ($roster): ?>
+<p>Записей в группе: <?= h(count($roster)) ?></p>
+<ul><?php foreach ($roster as $member): ?>
+<li>
+<a href="/?student=<?= h($member['student_id']) ?>#student-edit"><?= h($member['full_name']) ?></a>
+ · <?= h($enrollmentStatuses[$member['status']]) ?>
+<br>Образование: <?= h($levels[$member['level']]) ?> · <?= h($educationStatuses[$member['education_status']]) ?>
+<br>Финансирование: <?= h($financing[$member['financing']]) ?>
+</li>
+<?php endforeach ?></ul>
+<?php else: ?><p>В этой группе пока нет записей о зачислении.</p><?php endif ?>
+</div>
+<?php elseif (array_key_exists('group', $_GET)): ?>
+<p id="group-details" role="status">Группа не найдена. Выберите группу в списке.</p>
+<?php endif ?>
 </section>
 <section id="enrollments"><h2>Зачисление</h2>
 <?= form('enrollment.create', 'Создать черновик', select('education_id', 'Проверенное основание приёма', $education) .
     select('group_id', 'Группа', $groups) . select('financing', 'Финансирование', $financing)) ?>
-<?php $rows = query('SELECT student_id, group_id, financing FROM enrollments ORDER BY id DESC')->fetchAll(); ?>
+<?php $rows = query("SELECT student_id, group_id, financing FROM enrollments WHERE status = 'draft' ORDER BY id DESC")->fetchAll(); ?>
 <?php if ($rows): ?><h3>Черновики</h3><ul><?php foreach ($rows as $row): ?>
-<li><?= h($students[$row['student_id']]) ?><br><?= h($groups[$row['group_id']]) ?><br><?= h($financing[$row['financing']]) ?></li>
+<li><?= h($students[$row['student_id']]) ?><br>
+<a href="/?group=<?= h($row['group_id']) ?>#group-details"><?= h($groups[$row['group_id']]) ?></a>
+<br><?= h($financing[$row['financing']]) ?></li>
 <?php endforeach ?></ul><?php endif ?>
 </section>
 <?php endif ?>
