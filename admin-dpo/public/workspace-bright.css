@@ -238,3 +238,12 @@ li + li { margin-top: .5rem; }
 .schedule-totals dd { margin: 0; font-size: 1.3rem; font-weight: 750; }
 .lesson-form { margin-top: 1.4rem; }
 .lesson-form h4 { margin: 0 0 .6rem; }
+.schedule-generator { margin-top: 1.4rem; padding: 1rem; border: 1px solid var(--line); border-radius: .65rem; background: #f7f0ff; }
+.schedule-generator summary { color: #482265; font-weight: 750; cursor: pointer; }
+.schedule-generator[open] > summary { margin-bottom: .85rem; }
+.weekday-choices { display: flex; flex-wrap: wrap; gap: .45rem .8rem; min-width: 0; border: 1px solid var(--line); border-radius: .4rem; }
+.weekday-choices label { display: flex; align-items: center; gap: .2rem; }
+.schedule-preview { margin-top: 1rem; padding-top: .8rem; border-top: 1px solid var(--line); }
+.schedule-preview h4 { margin: 0; }
+.schedule-preview ul { display: flex; flex-wrap: wrap; gap: .4rem 1rem; padding-left: 1.15rem; }
+.schedule-preview li + li { margin: 0; }

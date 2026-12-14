@@ -116,6 +116,36 @@ function timeField(string $name): string
     return $value . ':00';
 }
 
+function scheduleDates(string $first, string $last, array $weekdays, array $period): array
+{
+    if ($first < $period['starts_on'] || $last > $period['ends_on'] || $first > $last) {
+        throw new DomainException('Укажите диапазон дат внутри периода группы.');
+    }
+    $start = new DateTimeImmutable($first);
+    $end = new DateTimeImmutable($last);
+    if ($start->diff($end)->days > 365) {
+        throw new DomainException('За один раз можно составить расписание на диапазон до 366 дней.');
+    }
+    $dates = [];
+    for ($day = $start; $day <= $end; $day = $day->modify('+1 day')) {
+        if (in_array($day->format('N'), $weekdays, true)) {
+            $dates[] = $day->format('Y-m-d');
+        }
+    }
+    if (!$dates) {
+        throw new DomainException('В выбранном диапазоне нет занятий для указанных дней недели.');
+    }
+    return $dates;
+}
+
+function scheduleConflicts(int $groupId, array $dates, string $start, string $end, int $except = 0): array
+{
+    $hits = query('SELECT DISTINCT lesson_on FROM group_lessons WHERE group_id = ? AND lesson_on BETWEEN ? AND ?
+        AND starts_at < ? AND ends_at > ? AND id <> ?',
+        [$groupId, $dates[0], $dates[count($dates) - 1], $end, $start, $except])->fetchAll(PDO::FETCH_COLUMN);
+    return array_fill_keys(array_intersect($dates, $hits), true);
+}
+
 function prettyDate(string $date): string
 {
     return (new DateTimeImmutable($date))->format('d.m.Y');
@@ -185,6 +215,7 @@ $reviewTransitions = [
     'enrollment.request_review' => ['from' => 'draft', 'to' => 'review', 'label' => 'На проверку'],
     'enrollment.return_to_draft' => ['from' => 'review', 'to' => 'draft', 'label' => 'Вернуть в черновики'],
 ];
+$weekdays = ['1' => 'Пн', '2' => 'Вт', '3' => 'Ср', '4' => 'Чт', '5' => 'Пт', '6' => 'Сб', '7' => 'Вс'];
 $actor = $_SESSION['actor'] ?? null;
 $actor = $actor && query('SELECT id FROM administrators WHERE id = ?', [$actor])->fetchColumn() ? $actor : null;
 $errorMessage = '';
@@ -235,9 +266,36 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $_SESSION['group_filter'] = ['group_id' => $filterGroup, 'search' => trim($search), 'status' => $filterStatus];
             go('/?group=' . $filterGroup . '#group-details');
         }
+        if ($action === 'lesson.batch_preview') {
+            $batchGroup = number('group_id');
+            unset($_SESSION['schedule_preview']);
+            $period = query('SELECT starts_on, ends_on FROM training_groups WHERE id = ?', [$batchGroup])->fetch();
+            if (!$period) {
+                throw new DomainException('Группа не найдена.');
+            }
+            $days = $_POST['weekdays'] ?? [];
+            if (!is_array($days) || count($days) < 1 || count($days) > 7 ||
+                array_filter($days, static fn($day): bool => !is_string($day) || !isset($weekdays[$day]))) {
+                throw new DomainException('Выберите один или несколько дней недели.');
+            }
+            $first = dateField('first_on');
+            $last = dateField('last_on');
+            $start = timeField('starts_at');
+            $end = timeField('ends_at');
+            if ($start >= $end) {
+                throw new DomainException('Окончание занятия должно быть позже начала.');
+            }
+            $dates = scheduleDates($first, $last, $days, $period);
+            $_SESSION['schedule_preview'] = [
+                'token' => bin2hex(random_bytes(24)), 'group' => $batchGroup, 'dates' => $dates,
+                'first' => $first, 'last' => $last, 'weekdays' => $days, 'start' => $start, 'end' => $end, 'topic' => field('topic'), 'hours' => number('academic_hours', 65535),
+            ];
+            go('/?group=' . $batchGroup . '&tab=schedule#schedule-preview');
+        }
         $db->beginTransaction();
         $entityId = null;
         $changedGroupId = null;
+        $savedBatch = false;
         switch ($action) {
             case 'student.create':
                 query('INSERT INTO students (full_name, birth_date) VALUES (?, ?)', studentDetails());
@@ -316,10 +374,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         throw new DomainException('Занятие в этой группе не найдено.');
                     }
                 }
-                $overlap = query('SELECT id FROM group_lessons WHERE group_id = ? AND lesson_on = ?
-                    AND starts_at < ? AND ends_at > ? AND id <> ? LIMIT 1',
-                    [$lessonGroupId, $day, $end, $start, $lessonId])->fetchColumn();
-                if ($overlap !== false) {
+                if (scheduleConflicts($lessonGroupId, [$day], $start, $end, $lessonId)) {
                     throw new DomainException('Это время пересекается с другим занятием группы.');
                 }
                 $values = [$day, $start, $end, field('topic'), number('academic_hours', 65535)];
@@ -333,6 +388,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
                 $entityId = $lessonId;
                 $destination = '/?group=' . $lessonGroupId . '&tab=schedule#lesson-' . $lessonId;
+                break;
+            case 'lesson.batch_save':
+                $batchGroup = number('group_id');
+                $preview = $_SESSION['schedule_preview'] ?? null;
+                if (!$preview || $preview['group'] !== $batchGroup || !hash_equals($preview['token'], field('preview_token', 48))) {
+                    throw new DomainException('Предпросмотр устарел. Составьте расписание заново.');
+                }
+                $dates = $preview['dates'];
+                $period = query('SELECT starts_on, ends_on FROM training_groups WHERE id = ? FOR UPDATE',
+                    [$batchGroup])->fetch();
+                if (!$period || $dates[0] < $period['starts_on'] || $dates[count($dates) - 1] > $period['ends_on']) {
+                    throw new DomainException('Период группы изменился. Составьте расписание заново.');
+                }
+                if (scheduleConflicts($batchGroup, $dates, $preview['start'], $preview['end'])) {
+                    throw new DomainException('Обнаружено пересечение. Ни одно занятие из списка не сохранено.');
+                }
+                $insert = $db->prepare('INSERT INTO group_lessons (group_id, lesson_on, starts_at, ends_at, topic, academic_hours)
+                    VALUES (?, ?, ?, ?, ?, ?)');
+                foreach ($dates as $date) {
+                    $insert->execute([$batchGroup, $date, $preview['start'], $preview['end'], $preview['topic'], $preview['hours']]);
+                    audit($actor, 'lesson.create', (int) $db->lastInsertId());
+                }
+                $entityId = $batchGroup;
+                $savedBatch = true;
+                $destination = '/?group=' . $batchGroup . '&tab=schedule#schedule-title';
                 break;
             case 'enrollment.confirm':
                 $enrollmentId = number('enrollment_id');
@@ -379,6 +459,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         audit($actor, $action, $entityId ?? (int) $db->lastInsertId());
         $db->commit();
+        if ($savedBatch) {
+            unset($_SESSION['schedule_preview']);
+        }
         if ($changedGroupId !== null && ($_SESSION['group_filter']['group_id'] ?? null) === $changedGroupId) {
             $_SESSION['group_filter']['status'] = '';
         }
@@ -400,7 +483,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 ?><!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ДПО · ООО "БРИДЖ"</title><link rel="stylesheet" href="/workspace-bright.css?v=schedule"></head>
+<title>ДПО · ООО "БРИДЖ"</title><link rel="stylesheet" href="/workspace-bright.css?v=generator"></head>
 <body><main>
 <header class="workspace-header">
     <div>
@@ -501,6 +584,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $lessonOptions = array_column($lessons, null, 'id');
         $editingLesson = $lessonOptions[$lessonEdit] ?? null;
         $lessonInput = $editingLesson ? '<input type="hidden" name="lesson_id" value="' . h($editingLesson['id']) . '">' : '';
+        $preview = $_SESSION['schedule_preview'] ?? null;
+        $preview = ($preview['group'] ?? null) === $groupId ? $preview : null;
+        $conflicts = $preview ? scheduleConflicts($groupId, $preview['dates'], $preview['start'], $preview['end']) : [];
+        $weekdayInputs = '<fieldset class="weekday-choices"><legend>Дни недели</legend>';
+        foreach ($weekdays as $day => $name) {
+            $checked = in_array((string) $day, $preview['weekdays'] ?? [], true) ? ' checked' : '';
+            $weekdayInputs .= '<label><input type="checkbox" name="weekdays[]" value="' . h($day) . '"' .
+                $checked . '> ' . h($name) . '</label>';
+        }
+        $weekdayInputs .= '</fieldset>';
     ?>
     <div class="section-banner"><h3 id="schedule-title">Расписание группы</h3>
         <div class="section-sticker section-sticker--lime">У хаоса появился календарь <?= mascot('blob') ?></div>
@@ -527,6 +620,38 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         </table>
         </div>
     <?php else: ?><p>В расписании пока нет занятий.</p><?php endif ?>
+    <details class="schedule-generator"<?= $preview || ($_POST['action'] ?? '') === 'lesson.batch_preview' ? ' open' : '' ?>>
+        <summary>Составить расписание по дням недели</summary>
+        <?= form('lesson.batch_preview', 'Показать даты',
+            $groupInput . $weekdayInputs .
+            input('first_on', 'Дата начала', 'date', 10, $preview['first'] ?? $selectedGroup['starts_on']) .
+            input('last_on', 'Дата окончания', 'date', 10, $preview['last'] ?? $selectedGroup['ends_on']) .
+            input('starts_at', 'Начало каждого занятия', 'time', 5, substr($preview['start'] ?? '', 0, 5)) .
+            input('ends_at', 'Окончание каждого занятия', 'time', 5, substr($preview['end'] ?? '', 0, 5)) .
+            input('topic', 'Общая тема', 'text', 180, $preview['topic'] ?? '') .
+            input('academic_hours', 'Академические часы на занятие', 'number', 5, (string) ($preview['hours'] ?? '')),
+            $schedulePath) ?>
+        <?php if ($preview):
+            $previewHours = count($preview['dates']) * $preview['hours']; ?>
+            <div class="schedule-preview" id="schedule-preview">
+                <h4>Предпросмотр занятий</h4>
+                <p><?= h($preview['topic']) ?> · <?= h(substr($preview['start'], 0, 5)) ?>–<?= h(substr($preview['end'], 0, 5)) ?></p>
+                <p>Занятий: <?= h(count($preview['dates'])) ?> · часов: <?= h($previewHours) ?></p>
+                <?php if ($planned + $previewHours > $expected): ?>
+                <p class="error" role="status">При сохранении расписание превысит программу на <?= h($planned + $previewHours - $expected) ?> ак. ч.</p>
+                <?php endif ?>
+                <ul><?php foreach ($preview['dates'] as $date): ?>
+                    <li><?= h(prettyDate($date)) ?><?= isset($conflicts[$date]) ? ' · пересечение' : '' ?></li>
+                <?php endforeach ?></ul>
+                <?php if ($conflicts): ?>
+                    <p class="error" role="status">Измените дни или время, чтобы убрать пересечения.</p>
+                <?php else:
+                    echo form('lesson.batch_save', 'Сохранить список занятий', $groupInput .
+                        '<input type="hidden" name="preview_token" value="' . h($preview['token']) . '">', $schedulePath);
+                endif ?>
+            </div>
+        <?php endif ?>
+    </details>
     <div class="lesson-form" id="lesson-form">
         <h4><?= $editingLesson ? 'Редактировать занятие' : 'Добавить занятие' ?></h4>
         <?= form($editingLesson ? 'lesson.update' : 'lesson.create', $editingLesson ? 'Сохранить занятие' : 'Добавить занятие',
