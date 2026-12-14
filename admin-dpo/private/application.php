@@ -294,8 +294,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 ?><!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ДПО · ООО "БРИДЖ"</title><link rel="stylesheet" href="/site.css"></head>
-<body><main><header><div><span>ООО "БРИДЖ"</span><h1>Административная система ДПО</h1></div>
-<?php if ($actor) echo form('logout', 'Выйти'); ?></header>
+<body><main>
+<header class="workspace-header">
+    <div>
+        <p class="workspace-brand"><span class="brand-mark" aria-hidden="true">✦</span> ООО "БРИДЖ"</p>
+        <h1>Административная система ДПО</h1>
+        <?php if ($actor): ?><p class="workspace-note">Большое дело складывается из маленьких шагов.</p><?php endif ?>
+    </div>
+    <?php if ($actor) echo form('logout', 'Выйти'); ?>
+</header>
 <p class="notice">Тестовый контур. Используйте вымышленные данные.</p>
 <?php if ($errorMessage !== '') echo '<p class="error" role="alert">' . h($errorMessage) . '</p>'; ?>
 <?php if (!$actor): ?>
@@ -367,7 +374,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         <a class="action-link" href="/?enroll_group=<?= h($groupId) ?>#enrollments">Создать черновик зачисления</a>
     </div>
 
-    <h3 id="roster-title">Состав группы</h3>
+    <h3 id="roster-title" class="roster-title"><span aria-hidden="true">✦</span> Состав группы</h3>
     <div class="roster-filters">
         <?= form('group.filter', 'Найти', $groupInput .
             '<label>ФИО слушателя<input name="search" maxlength="180" value="' . h($nameFilter) . '"></label>' .
@@ -385,7 +392,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             <tbody><?php foreach ($visibleRoster as $member): ?>
                 <tr>
                     <th scope="row"><a href="/?student=<?= h($member['student_id']) ?>#student-edit"><?= h($member['full_name']) ?></a></th>
-                    <td><span class="enrollment-status"><?= h($enrollmentStatuses[$member['status']]) ?></span></td>
+                    <td><span class="enrollment-status status-<?= h($member['status']) ?>"><?= h($enrollmentStatuses[$member['status']]) ?></span></td>
                     <td><?= h($levels[$member['level']]) ?><br><span class="muted"><?= h($educationStatuses[$member['education_status']]) ?></span></td>
                     <td><?= h($financing[$member['financing']]) ?></td>
                 </tr>
