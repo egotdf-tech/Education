@@ -254,6 +254,11 @@ if ($actor && ($_GET['tab'] ?? '') === 'assessment') {
     return;
 }
 
+require_once __DIR__ . '/enrollment-order-data.php';
+if ($actor && ($_GET['tab'] ?? '') === 'enrollment-order-register') {
+    require __DIR__ . '/enrollment-order-register.php';
+    return;
+}
 if ($actor && ($_GET['tab'] ?? '') === 'enrollment-order') {
     require __DIR__ . '/enrollment-order.php';
     return;
@@ -524,6 +529,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             case 'enrollment.confirm':
                 $enrollmentId = number('enrollment_id');
                 $groupId = number('group_id');
+                scheduleDocument($groupId, true);
                 $entry = query("SELECT e.financing, r.verified_at FROM enrollments e
                     JOIN education_records r ON r.student_id = e.student_id AND r.id = e.education_record_id
                     WHERE e.id = ? AND e.group_id = ? AND e.status = 'review' FOR UPDATE",
@@ -533,7 +539,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
                 $basisType = $entry['financing'] === 'bridge' ? 'bridge_document' : 'contract';
                 $basisOn = dateField('basis_on');
-                $orderOn = dateField('order_on');
+                $registeredOrder = activeEnrollmentOrder($enrollmentId);
+                if ($registeredOrder && $registeredOrder['status'] !== 'signed') {
+                    throw new DomainException('Сначала прикрепите подписанный PDF к приказу.');
+                }
+                $orderOn = $registeredOrder ? $registeredOrder['order_on'] : dateField('order_on');
+                $orderNumber = $registeredOrder ? enrollmentOrderNumber((int) $registeredOrder['sequence_number']) : field('order_number', 80);
+                if (!$registeredOrder && preg_match('/\A[0-9]+-ДПО\z/iu', $orderNumber)) {
+                    throw new DomainException('Этот формат номера используется для приказов из реестра.');
+                }
                 $today = new DateTimeImmutable('today', new DateTimeZone('Asia/Yekaterinburg'));
                 if ($basisOn > $orderOn || $orderOn > $today->format('Y-m-d')) {
                     throw new DomainException('Дата приказа должна быть не раньше основания и не позже сегодняшнего дня.');
@@ -541,7 +555,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 query('INSERT INTO enrollment_confirmations
                     (enrollment_id, basis_type, basis_number, basis_on, order_number, order_on, confirmed_by, confirmed_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())',
-                    [$enrollmentId, $basisType, field('basis_number', 80), $basisOn, field('order_number', 80), $orderOn, $actor]);
+                    [$enrollmentId, $basisType, field('basis_number', 80), $basisOn, $orderNumber, $orderOn, $actor]);
                 query("UPDATE enrollments SET status = 'enrolled' WHERE id = ?", [$enrollmentId]);
                 $entityId = $enrollmentId;
                 $changedGroupId = $groupId;
@@ -551,6 +565,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             case 'enrollment.return_to_draft':
                 $enrollmentId = number('enrollment_id');
                 $groupId = number('group_id');
+                scheduleDocument($groupId, true);
+                if ($action === 'enrollment.return_to_draft' && activeEnrollmentOrder($enrollmentId)) {
+                    throw new DomainException('Слушатель включён в действующий приказ.');
+                }
                 $transition = $reviewTransitions[$action];
                 $changed = query('UPDATE enrollments SET status = ? WHERE id = ? AND group_id = ? AND status = ?',
                     [$transition['to'], $enrollmentId, $groupId, $transition['from']])->rowCount();
@@ -735,11 +753,14 @@ if ($actor && ($_GET['tab'] ?? '') === 'print' && $groupId && http_response_code
     $roster = [];
     if ($selectedGroup && !$scheduleTab) {
         $roster = query('SELECT e.id, e.student_id, s.full_name, e.status, e.financing, r.level, r.education_status,
-            c.basis_type, c.basis_number, c.basis_on, c.order_number, c.order_on
+            c.basis_type, c.basis_number, c.basis_on, c.order_number, c.order_on,
+            o.id AS registered_order, o.sequence_number, o.status AS registered_status
             FROM enrollments e
             JOIN students s ON s.id = e.student_id
             JOIN education_records r ON r.student_id = e.student_id AND r.id = e.education_record_id
             LEFT JOIN enrollment_confirmations c ON c.enrollment_id = e.id
+            LEFT JOIN enrollment_order_members m ON m.active_enrollment_id = e.id
+            LEFT JOIN enrollment_orders o ON o.id = m.order_id
             WHERE e.group_id = ? ORDER BY s.full_name, s.id', [$groupId])->fetchAll();
     }
 ?>
@@ -928,7 +949,8 @@ if ($actor && ($_GET['tab'] ?? '') === 'print' && $groupId && http_response_code
     </div>
     <?php else: ?>
     <h3 id="roster-title" class="roster-title"><span aria-hidden="true">✦</span> Состав группы</h3>
-    <p><a class="action-link" href="/?group=<?= h($groupId) ?>&amp;tab=enrollment-order">Черновик приказа о зачислении</a></p>
+    <p><a class="action-link" href="/?group=<?= h($groupId) ?>&amp;tab=enrollment-order">Черновик приказа о зачислении</a> ·
+        <a href="/?tab=enrollment-order-register&amp;group=<?= h($groupId) ?>">Приказы группы</a></p>
     <div class="roster-filters">
         <?= form('group.filter', 'Найти', $groupInput .
             '<label>ФИО слушателя<input name="search" maxlength="180" value="' . h($nameFilter) . '"></label>' .
@@ -953,12 +975,18 @@ if ($actor && ($_GET['tab'] ?? '') === 'print' && $groupId && http_response_code
                     <?php
                     $entryInput = $groupInput . '<input type="hidden" name="enrollment_id" value="' . h($member['id']) . '">';
                     foreach ($reviewTransitions as $reviewAction => $transition) {
-                        if ($member['status'] === $transition['from']) {
+                        if ($member['status'] === $transition['from'] && !$member['registered_order']) {
                             echo form($reviewAction, $transition['label'], $entryInput);
                         }
                     }
                     ?>
-                    <?php if ($member['status'] === 'review'): ?>
+                    <?php if ($member['registered_order']): ?>
+                        <p><a href="/?group=<?= h($groupId) ?>&amp;tab=enrollment-order&amp;order=<?= h($member['registered_order']) ?>">
+                            Приказ № <?= h(enrollmentOrderNumber((int) $member['sequence_number'])) ?></a></p>
+                    <?php endif ?>
+                    <?php if ($member['status'] === 'review' && $member['registered_status'] === 'registered'): ?>
+                        <p>Ожидает подписанного PDF</p>
+                    <?php elseif ($member['status'] === 'review'): ?>
                         <details class="entry-documents">
                             <summary>Подтвердить зачисление</summary>
                             <p>Укажите реквизиты уже оформленных документов.</p>
@@ -966,8 +994,8 @@ if ($actor && ($_GET['tab'] ?? '') === 'print' && $groupId && http_response_code
                             <?= form('enrollment.confirm', 'Сохранить зачисление', $entryInput .
                                 input('basis_number', 'Номер ' . $basisLabel, 'text', 80) .
                                 input('basis_on', 'Дата ' . $basisLabel, 'date') .
-                                input('order_number', 'Номер приказа', 'text', 80) .
-                                input('order_on', 'Дата приказа', 'date')) ?>
+                                ($member['registered_order'] ? '' : input('order_number', 'Номер приказа', 'text', 80) .
+                                    input('order_on', 'Дата приказа', 'date'))) ?>
                         </details>
                     <?php elseif ($member['order_number'] !== null): ?>
                         <details class="entry-documents">
@@ -989,7 +1017,7 @@ if ($actor && ($_GET['tab'] ?? '') === 'print' && $groupId && http_response_code
 <?php else:
     $enrollGroup = filter_var($_GET['enroll_group'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
 ?>
-<nav aria-label="Разделы"><a href="#students">Слушатели</a><a href="#programs">Программы и группы</a><a href="#enrollments">Зачисление</a></nav>
+<nav aria-label="Разделы"><a href="#students">Слушатели</a><a href="#programs">Программы и группы</a><a href="#enrollments">Зачисление</a><a href="/?tab=enrollment-order-register">Реестр приказов</a></nav>
 <section id="students" class="mascot-panel">
 <div class="section-banner"><h2>Слушатели</h2><div class="section-sticker section-sticker--pink">У каждой строки есть человек <?= mascot('eye') ?></div></div>
 <div class="columns"><div><h3>Новая карточка</h3><?= form('student.create', 'Создать карточку',
