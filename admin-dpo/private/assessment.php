@@ -100,6 +100,27 @@ foreach (query('SELECT a.enrollment_id, a.attempt_no, a.assessed_on, a.result, a
     $history[$attempt['enrollment_id']][] = $attempt;
 }
 
+
+$protocolAttempts = [];
+foreach ($history as $id => $attempts) {
+    foreach ($attempts as $attempt) {
+        $date = $attempt['assessed_on'];
+        $protocolAttempts[$date][$id] ??= $attempt;
+    }
+}
+krsort($protocolAttempts);
+
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && array_key_exists('protocol_date', $_GET)) {
+    $protocolDate = $_GET['protocol_date'];
+    if (!is_string($protocolDate) || !isset($protocolAttempts[$protocolDate])) {
+        http_response_code(404);
+        exit('На выбранную дату результатов нет.');
+    }
+    $protocolRows = $protocolAttempts[$protocolDate];
+    require __DIR__ . '/assessment-protocol.php';
+    return;
+}
+
 ?><!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Итоговая аттестация · ООО "БРИДЖ"</title><link rel="stylesheet" href="/workspace-bright.css?v=assessment"></head>
@@ -113,6 +134,25 @@ foreach (query('SELECT a.enrollment_id, a.attempt_no, a.assessed_on, a.result, a
 <p class="notice">Тестовый контур. Используйте вымышленные данные.</p>
 <?php if ($notice !== ''): ?><p class="notice" role="status"><?= h($notice) ?></p><?php endif ?>
 <?php if ($errorMessage !== '' && !isset($students[$editingEnrollment])): ?><p class="error" role="alert"><?= h($errorMessage) ?></p><?php endif ?>
+<section>
+    <h2>Протокол аттестации</h2>
+    <?php if ($protocolAttempts): ?>
+        <form method="get" action="/">
+            <input type="hidden" name="group" value="<?= h($groupId) ?>">
+            <input type="hidden" name="tab" value="assessment">
+            <label for="protocol-date">Дата аттестации</label>
+            <select id="protocol-date" name="protocol_date">
+                <?php foreach (array_keys($protocolAttempts) as $date): ?>
+                    <option value="<?= h($date) ?>"><?= h(prettyDate($date)) ?></option>
+                <?php endforeach ?>
+            </select>
+            <button type="submit">Открыть черновик протокола</button>
+        </form>
+        <p>В черновик попадёт последняя попытка каждого слушателя за выбранный день.</p>
+    <?php else: ?>
+        <p>Черновик можно открыть после сохранения первой попытки аттестации.</p>
+    <?php endif ?>
+</section>
 <section>
     <h2>Результаты по слушателям</h2>
     <?php if (!$students): ?><p>В группе пока нет зачисленных слушателей.</p><?php endif ?>
