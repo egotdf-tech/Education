@@ -148,6 +148,18 @@ function scheduleConflicts(int $groupId, array $dates, string $start, string $en
     return array_fill_keys(array_intersect($dates, $hits), true);
 }
 
+function scheduleLessons(int $groupId): array
+{
+    return query('SELECT l.id, l.lesson_on, l.starts_at, l.ends_at, l.topic, l.academic_hours, c.lesson_id AS cancelled
+        FROM group_lessons l LEFT JOIN lesson_cancellations c ON c.lesson_id = l.id
+        WHERE l.group_id = ? ORDER BY l.lesson_on, l.starts_at, l.id', [$groupId])->fetchAll();
+}
+
+function activeLessons(array $rows): array
+{
+    return array_filter($rows, static fn(array $lesson): bool => $lesson['cancelled'] === null);
+}
+
 function prettyDate(string $date): string
 {
     return (new DateTimeImmutable($date))->format('d.m.Y');
@@ -526,9 +538,64 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
+if ($actor && ($_GET['tab'] ?? '') === 'print' && $groupId && http_response_code() !== 404) {
+    $printGroup = query('SELECT g.code, g.starts_on, g.ends_on, r.title, r.revision, r.hours
+        FROM training_groups g JOIN program_revisions r ON r.id = g.revision_id WHERE g.id = ?', [$groupId])->fetch();
+    if ($printGroup) {
+        $printLessons = activeLessons(scheduleLessons($groupId));
+        $printHours = array_sum(array_column($printLessons, 'academic_hours'));
+        ?>
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Расписание группы <?= h($printGroup['code']) ?> · ООО "БРИДЖ"</title>
+    <link rel="stylesheet" href="/workspace-bright.css?v=print-schedule">
+</head>
+<body class="schedule-print-page">
+<main class="schedule-sheet">
+    <div class="schedule-print-tools">
+        <a href="/?group=<?= h($groupId) ?>&amp;tab=schedule#schedule-title">← К расписанию</a>
+        <p>Для печати или сохранения в PDF нажмите Ctrl+P или ⌘+P</p>
+    </div>
+    <div class="schedule-sheet-heading">
+        <p>ООО "БРИДЖ"</p>
+        <h1>Расписание занятий</h1>
+        <dl>
+            <div><dt>Группа</dt><dd><?= h($printGroup['code']) ?></dd></div>
+            <div><dt>Программа</dt><dd><?= h($printGroup['title']) ?> · ред. <?= h($printGroup['revision']) ?></dd></div>
+            <div><dt>Период</dt><dd><?= h(prettyDate($printGroup['starts_on'])) ?> – <?= h(prettyDate($printGroup['ends_on'])) ?></dd></div>
+            <div><dt>Время</dt><dd>Екатеринбург, UTC+5</dd></div>
+        </dl>
+    </div>
+    <?php if ($printLessons): ?>
+    <table class="schedule-sheet-table" aria-label="Занятия группы">
+        <thead><tr><th scope="col">Дата</th><th scope="col">Время</th><th scope="col">Тема занятия</th><th scope="col">Ак. ч.</th></tr></thead>
+        <tbody>
+        <?php foreach ($printLessons as $lesson): ?>
+            <tr>
+                <td><?= h(prettyDate($lesson['lesson_on'])) ?></td>
+                <td><?= h(substr($lesson['starts_at'], 0, 5)) ?>–<?= h(substr($lesson['ends_at'], 0, 5)) ?></td>
+                <td><?= h($lesson['topic']) ?></td>
+                <td><?= h($lesson['academic_hours']) ?></td>
+            </tr>
+        <?php endforeach ?>
+        </tbody>
+    </table>
+    <?php else: ?><p>В расписании пока нет занятий.</p><?php endif ?>
+    <p class="schedule-sheet-total"><strong>Запланировано <?= h($printHours) ?> из <?= h($printGroup['hours']) ?> ак. ч.</strong></p>
+</main>
+</body>
+</html>
+        <?php
+        return;
+    }
+}
+
 ?><!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ДПО · ООО "БРИДЖ"</title><link rel="stylesheet" href="/workspace-bright.css?v=lesson-undo"></head>
+<title>ДПО · ООО "БРИДЖ"</title><link rel="stylesheet" href="/workspace-bright.css?v=print-schedule"></head>
 <body><main>
 <header class="workspace-header">
     <div>
@@ -621,11 +688,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         <a href="/?group=<?= h($groupId) ?>&amp;tab=schedule"<?= $scheduleTab ? ' aria-current="page"' : '' ?>>Расписание</a>
     </nav>
     <?php if ($scheduleTab):
-        $lessonRows = query('SELECT l.id, l.lesson_on, l.starts_at, l.ends_at, l.topic, l.academic_hours,
-            c.lesson_id AS cancelled
-            FROM group_lessons l LEFT JOIN lesson_cancellations c ON c.lesson_id = l.id
-            WHERE l.group_id = ? ORDER BY l.lesson_on, l.starts_at, l.id', [$groupId])->fetchAll();
-        $lessons = array_filter($lessonRows, static fn(array $lesson): bool => $lesson['cancelled'] === null);
+        $lessonRows = scheduleLessons($groupId);
+        $lessons = activeLessons($lessonRows);
         $cancelledLessons = array_filter($lessonRows, static fn(array $lesson): bool => $lesson['cancelled'] !== null);
         $scheduleMessage = $_SESSION['schedule_message'] ?? '';
         unset($_SESSION['schedule_message']);
@@ -671,7 +735,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $weekdayInputs .= '</fieldset>';
     ?>
     <div class="section-banner"><h3 id="schedule-title">Расписание группы</h3>
-        <div class="section-sticker section-sticker--lime">У хаоса появился календарь <?= mascot('blob') ?></div>
+        <div class="schedule-heading-actions">
+            <a class="action-link" href="/?group=<?= h($groupId) ?>&amp;tab=print">Версия для печати</a>
+            <div class="section-sticker section-sticker--lime">У хаоса появился календарь <?= mascot('blob') ?></div>
+        </div>
     </div>
     <p>Время Екатеринбурга · академические часы</p>
     <?php if ($scheduleMessage !== ''): ?><p class="notice" id="schedule-status" role="status"><?= h($scheduleMessage) ?></p><?php endif ?>

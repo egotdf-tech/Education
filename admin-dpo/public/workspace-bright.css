@@ -256,3 +256,34 @@ li + li { margin-top: .5rem; }
 .removed-lessons summary { cursor: pointer; color: #482265; font-weight: 650; }
 .removed-lessons li > form { display: inline-flex; margin-left: .5rem; }
 .removed-lessons li button { font-size: .85rem; padding: .2rem .55rem; }
+
+.schedule-heading-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; }
+.schedule-print-page { background: #fff; color: #242424; }
+.schedule-sheet { width: min(52rem, calc(100% - 2rem)); margin: 1.5rem auto; }
+.schedule-print-tools { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .5rem 1rem; margin-bottom: 1.5rem; }
+.schedule-print-tools p, .schedule-sheet-heading p { margin: 0; }
+.schedule-sheet-heading h1 { margin: .25rem 0 1rem; font-size: clamp(1.65rem, 4vw, 2.3rem); }
+.schedule-sheet-heading dl { margin: 0 0 1rem; }
+.schedule-sheet-heading dl > div { display: grid; grid-template-columns: minmax(5rem, 20%) minmax(0, 1fr); gap: .5rem; }
+.schedule-sheet-heading dt { font-weight: 650; }
+.schedule-sheet-heading dd { margin: 0; overflow-wrap: anywhere; }
+.schedule-sheet-table { width: 100%; border-collapse: collapse; text-align: left; }
+.schedule-sheet-table th, .schedule-sheet-table td { border: 1px solid #b1b1b1; padding: .35rem .5rem; vertical-align: top; }
+.schedule-sheet-table th { background: #efefef; }
+.schedule-sheet-table td:nth-child(3) { overflow-wrap: anywhere; }
+.schedule-sheet-table td:last-child, .schedule-sheet-table th:last-child { text-align: right; }
+.schedule-sheet-total { margin: .75rem 0 0; text-align: right; }
+@media screen and (max-width: 480px) {
+    .schedule-sheet-table { font-size: .82rem; }
+    .schedule-sheet-table th, .schedule-sheet-table td { padding: .25rem; }
+}
+@media print {
+    @page { size: A4 portrait; margin: 13mm; }
+    .schedule-print-page { font-size: 10pt; }
+    .schedule-sheet { width: auto; margin: 0; }
+    .schedule-print-tools { display: none; }
+    .schedule-sheet-heading { break-inside: avoid; }
+    .schedule-sheet-heading h1 { font-size: 19pt; }
+    .schedule-sheet-table thead { display: table-header-group; }
+    .schedule-sheet-table tr, .schedule-sheet-total { break-inside: avoid; }
+}
