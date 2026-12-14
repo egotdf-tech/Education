@@ -254,6 +254,11 @@ if ($actor && ($_GET['tab'] ?? '') === 'assessment') {
     return;
 }
 
+if ($actor && ($_GET['tab'] ?? '') === 'enrollment-order') {
+    require __DIR__ . '/enrollment-order.php';
+    return;
+}
+
 $errorMessage = '';
 $editId = filter_var($_GET['student'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
 $destination = '/';
@@ -923,6 +928,7 @@ if ($actor && ($_GET['tab'] ?? '') === 'print' && $groupId && http_response_code
     </div>
     <?php else: ?>
     <h3 id="roster-title" class="roster-title"><span aria-hidden="true">✦</span> Состав группы</h3>
+    <p><a class="action-link" href="/?group=<?= h($groupId) ?>&amp;tab=enrollment-order">Черновик приказа о зачислении</a></p>
     <div class="roster-filters">
         <?= form('group.filter', 'Найти', $groupInput .
             '<label>ФИО слушателя<input name="search" maxlength="180" value="' . h($nameFilter) . '"></label>' .
