@@ -51,9 +51,9 @@ function dateField(string $name): string
     return $value;
 }
 
-function go(): never
+function go(string $path = '/'): never
 {
-    header('Location: /', true, 303);
+    header('Location: ' . $path, true, 303);
     exit;
 }
 
@@ -68,10 +68,10 @@ function form(string $action, string $label, string $fields = ''): string
         '">' . $fields . '<button>' . h($label) . '</button></form>';
 }
 
-function input(string $name, string $label, string $type = 'text', int $max = 180): string
+function input(string $name, string $label, string $type = 'text', int $max = 180, string $value = ''): string
 {
     $limit = in_array($type, ['text', 'password'], true) ? ' maxlength="' . $max . '"' : '';
-    return '<label>' . h($label) . '<input name="' . h($name) . '" type="' . h($type) . '"' . $limit . ' required></label>';
+    return '<label>' . h($label) . '<input name="' . h($name) . '" type="' . h($type) . '" value="' . h($value) . '"' . $limit . ' required></label>';
 }
 
 function select(string $name, string $label, array $options): string
@@ -81,6 +81,22 @@ function select(string $name, string $label, array $options): string
         $markup .= '<option value="' . h($key) . '">' . h($value) . '</option>';
     }
     return $markup . '</select></label>';
+}
+
+function studentDetails(?int $except = null): array
+{
+    $name = field('full_name');
+    $birth = dateField('birth_date');
+    $today = new DateTimeImmutable('today', new DateTimeZone('Asia/Yekaterinburg'));
+    if ($birth > $today->format('Y-m-d')) {
+        throw new DomainException('Дата рождения не может быть в будущем.');
+    }
+    $duplicate = query('SELECT id FROM students WHERE full_name = ? AND birth_date = ? AND id <> ? LIMIT 1',
+        [$name, $birth, $except ?? 0])->fetchColumn();
+    if ($duplicate !== false && ($_POST['confirm_duplicate'] ?? '') !== 'yes') {
+        throw new DomainException('Найдена похожая карточка. Проверьте данные или подтвердите, что это разные слушатели.');
+    }
+    return [$name, $birth];
 }
 
 function prettyDate(string $date): string
@@ -143,6 +159,8 @@ $financing = ['student' => 'Слушатель', 'employer' => 'Работода
 $actor = $_SESSION['actor'] ?? null;
 $actor = $actor && query('SELECT id FROM administrators WHERE id = ?', [$actor])->fetchColumn() ? $actor : null;
 $errorMessage = '';
+$editId = filter_var($_GET['student'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+$destination = '/';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $provided = $_POST['csrf'] ?? null;
@@ -165,19 +183,37 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             session_regenerate_id(true);
             go();
         }
+        if ($action === 'student.search') {
+            $search = $_POST['search'] ?? '';
+            if (!is_string($search) || strlen($search) > 720 || !preg_match('/\A.{0,180}\z/us', $search)) {
+                throw new DomainException('Введите до 180 символов для поиска.');
+            }
+            $_SESSION['student_search'] = trim($search);
+            go('/#student-list');
+        }
         $db->beginTransaction();
+        $entityId = null;
         switch ($action) {
             case 'student.create':
-                $name = field('full_name');
-                $birth = dateField('birth_date');
-                if ($birth > (new DateTimeImmutable('today', new DateTimeZone('Asia/Yekaterinburg')))->format('Y-m-d')) {
-                    throw new DomainException('Дата рождения не может быть в будущем.');
+                query('INSERT INTO students (full_name, birth_date) VALUES (?, ?)', studentDetails());
+                unset($_SESSION['student_search']);
+                $destination = '/#student-list';
+                break;
+            case 'student.update':
+                $editId = number('student_id');
+                $before = query('SELECT full_name, birth_date FROM students WHERE id = ? FOR UPDATE', [$editId])->fetch();
+                if (!$before) {
+                    throw new DomainException('Карточка слушателя не найдена.');
                 }
-                if (query('SELECT id FROM students WHERE full_name = ? AND birth_date = ? LIMIT 1', [$name, $birth])->fetchColumn()
-                    && ($_POST['confirm_duplicate'] ?? '') !== 'yes') {
-                    throw new DomainException('Найдена похожая карточка. Выберите её из списка или подтвердите создание отдельной.');
+                $version = hash('sha256', $before['full_name'] . "\0" . $before['birth_date']);
+                if (!hash_equals($version, field('version', 64))) {
+                    throw new DomainException('Карточка уже изменилась. Проверьте актуальные данные перед сохранением.');
                 }
-                query('INSERT INTO students (full_name, birth_date) VALUES (?, ?)', [$name, $birth]);
+                [$name, $birth] = studentDetails($editId);
+                query('UPDATE students SET full_name = ?, birth_date = ? WHERE id = ?', [$name, $birth, $editId]);
+                $entityId = $editId;
+                unset($_SESSION['student_search']);
+                $destination = '/#student-' . $editId;
                 break;
             case 'education.verify':
                 query('INSERT INTO education_records (student_id, level, education_status, verified_at, verified_by)
@@ -213,9 +249,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             default:
                 throw new DomainException('Неизвестное действие.');
         }
-        audit($actor, $action, (int) $db->lastInsertId());
+        audit($actor, $action, $entityId ?? (int) $db->lastInsertId());
         $db->commit();
-        go();
+        go($destination);
     } catch (DomainException | PDOException $error) {
         if ($db->inTransaction()) {
             $db->rollBack();
@@ -242,8 +278,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 <section class="login"><h2>Вход</h2><?= form('login', 'Войти', input('login', 'Логин', 'text', 60) . input('password', 'Пароль', 'password', 72)) ?></section>
 <?php else:
     $students = [];
+    $studentRows = [];
+    $search = $_SESSION['student_search'] ?? '';
     foreach (query('SELECT id, full_name, birth_date FROM students ORDER BY full_name, id') as $row) {
         $students[$row['id']] = $row['full_name'] . ' · ' . prettyDate($row['birth_date']);
+        $studentRows[$row['id']] = $row;
+    }
+    $edit = $studentRows[$editId] ?? null;
+    $studentMatches = [];
+    $searchPattern = '/' . preg_quote($search, '/') . '/iu';
+    foreach ($studentRows as $id => $row) {
+        if ($search === '' || preg_match($searchPattern, $row['full_name'])) {
+            $studentMatches[$id] = $students[$id];
+        }
     }
     $education = [];
     foreach (query('SELECT id, student_id, level, education_status FROM education_records ORDER BY id DESC') as $row) {
@@ -269,7 +316,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 <div><h3>Проверенное образование</h3><?= form('education.verify', 'Зафиксировать проверку',
     select('student_id', 'Слушатель', $students) . select('level', 'Уровень', $levels) .
     select('education_status', 'Статус образования', $educationStatuses)) ?></div></div>
-<?php if ($students): ?><ul><?php foreach ($students as $student): ?><li><?= h($student) ?></li><?php endforeach ?></ul><?php endif ?>
+<h3 id="student-list">Карточки слушателей</h3>
+<?= form('student.search', 'Найти', '<label>ФИО или его часть<input name="search" maxlength="180" value="' . h($search) . '"></label>') ?>
+<?php if ($search !== '') echo form('student.search', 'Сбросить поиск'); ?>
+<?php if ($studentMatches): ?>
+<ul><?php foreach ($studentMatches as $id => $student): ?>
+<li id="student-<?= h($id) ?>"><?= h($student) ?> · <a href="/?student=<?= h($id) ?>#student-edit">Редактировать</a></li>
+<?php endforeach ?></ul>
+<?php elseif ($search !== ''): ?><p>По этому запросу карточек нет.</p><?php endif ?>
+<?php if ($edit): ?>
+<h3 id="student-edit">Редактирование карточки</h3>
+<?= form('student.update', 'Сохранить изменения',
+    '<input type="hidden" name="student_id" value="' . h($edit['id']) . '">' .
+    '<input type="hidden" name="version" value="' . h(hash('sha256', $edit['full_name'] . "\0" . $edit['birth_date'])) . '">' .
+    input('full_name', 'ФИО', 'text', 180, $edit['full_name']) .
+    input('birth_date', 'Дата рождения', 'date', 10, $edit['birth_date']) .
+    '<label class="checkbox"><input type="checkbox" name="confirm_duplicate" value="yes">Подтвердить изменение при совпадении с другой карточкой</label>') ?>
+<p><a href="/#student-list">Отмена</a></p>
+<?php endif ?>
 </section>
 <section id="programs"><h2>Программы и группы</h2>
 <div class="columns"><div><h3>Редакция программы</h3><?= form('revision.create', 'Создать редакцию',
