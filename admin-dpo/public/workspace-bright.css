@@ -263,3 +263,12 @@ li + li { margin-top: .5rem; }
 .schedule-versions h4 { margin: 0 0 .45rem; }
 .schedule-versions p { margin: .4rem 0 .75rem; }
 .schedule-status { scroll-margin-top: 1rem; }
+
+.assessment-card { padding: .85rem 0; border-top: 1px solid var(--line); }
+.assessment-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .5rem; }
+.assessment-heading h3 { margin: 0 0 .4rem; overflow-wrap: anywhere; }
+.assessment-card details { margin: .45rem 0; }
+.assessment-card summary { color: #482265; font-weight: 650; cursor: pointer; }
+.assessment-card details[open] > summary { margin-bottom: .45rem; }
+.assessment-result-failed { color: #733627; background: #f7e0d9; }
+.assessment-result-absent, .assessment-result-pending { color: #5b3e20; background: #fae7bd; }

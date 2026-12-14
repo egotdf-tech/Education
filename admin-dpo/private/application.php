@@ -249,6 +249,10 @@ if ($actor && ($_GET['tab'] ?? '') === 'attendance') {
     require __DIR__ . '/attendance.php';
     return;
 }
+if ($actor && ($_GET['tab'] ?? '') === 'assessment') {
+    require __DIR__ . '/assessment.php';
+    return;
+}
 
 $errorMessage = '';
 $editId = filter_var($_GET['student'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
@@ -671,7 +675,7 @@ if ($actor && ($_GET['tab'] ?? '') === 'print' && $groupId && http_response_code
 
 ?><!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ДПО · ООО "БРИДЖ"</title><link rel="stylesheet" href="/workspace-bright.css?v=schedule-versions"></head>
+<title>ДПО · ООО "БРИДЖ"</title><link rel="stylesheet" href="/workspace-bright.css?v=assessment"></head>
 <body><main>
 <header class="workspace-header">
     <div>
@@ -762,6 +766,7 @@ if ($actor && ($_GET['tab'] ?? '') === 'print' && $groupId && http_response_code
     <nav class="group-tabs" aria-label="Разделы группы">
         <a href="/?group=<?= h($groupId) ?>"<?= !$scheduleTab ? ' aria-current="page"' : '' ?>>Состав</a>
         <a href="/?group=<?= h($groupId) ?>&amp;tab=schedule"<?= $scheduleTab ? ' aria-current="page"' : '' ?>>Расписание</a>
+        <a href="/?group=<?= h($groupId) ?>&amp;tab=assessment">Итоговая аттестация</a>
     </nav>
     <?php if ($scheduleTab):
         $lessonRows = scheduleLessons($groupId);
