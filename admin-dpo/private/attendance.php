@@ -41,6 +41,14 @@ function portalImport(PDO $portal, string $course, string $lesson, array $mappin
         JOIN bridge_users u ON u.id = m.user_id AND u.role = 'student'
         LEFT JOIN bridge_attendance a ON a.user_id = u.id AND a.lesson_id = ?
         WHERE m.course_id = ?", [$lesson, $course])->fetchAll(PDO::FETCH_UNIQUE);
+    return attendanceImportRows($members, $mapping, $roster);
+}
+
+function attendanceImportRows(array $members, array $mapping, array $roster): array
+{
+    if (count($mapping) !== count($roster)) {
+        throw new DomainException('Обновите список слушателей перед импортом.');
+    }
     $matched = [];
     foreach ($mapping as $id => $userId) {
         if (!isset($roster[$id]) || !is_string($userId)) {
@@ -93,13 +101,21 @@ $marks = ['' => 'Не отмечено', 'present' => 'Присутствова�
 $notice = $_SESSION['attendance_notice'] ?? '';
 unset($_SESSION['attendance_notice']);
 $errorMessage = '';
+$excelAction = in_array($_POST['action'] ?? '', ['attendance.workbook_upload', 'attendance.workbook_preview'], true);
 $roster = attendanceRoster($group, $lesson);
 $rosterVersion = hash('sha256', serialize($roster));
 $link = query('SELECT portal_course, portal_lesson FROM attendance_portal_lessons WHERE lesson_id = ?', [$lesson])->fetch();
 $course = $_POST['portal_course'] ?? $_GET['portal_course'] ?? ($link['portal_course'] ?? '');
 $course = is_string($course) && strlen($course) <= 40 ? $course : '';
 $sourceLesson = $_POST['portal_lesson'] ?? ($course === ($link['portal_course'] ?? '') ? ($link['portal_lesson'] ?? '') : '');
+require __DIR__ . '/attendance-xlsx.php';
 $preview = null;
+$excelPreview = null;
+$workbook = $_SESSION['attendance_workbook'] ?? null;
+$workbook = ($workbook && $workbook['group'] === $group && $workbook['lesson'] === $lesson) ? $workbook : null;
+$workbookKey = $_POST['workbook_lesson'] ?? $_GET['workbook_lesson'] ?? '';
+$workbookKey = is_string($workbookKey) && preg_match('/\A[a-f0-9]{64}\z/', $workbookKey) ? $workbookKey : '';
+$workbookLesson = $workbook['lessons'][$workbookKey] ?? null;
 $portal = null;
 $portalUnavailable = false;
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && !hash_equals($_SESSION['csrf'], is_string($_POST['csrf'] ?? null) ? $_POST['csrf'] : '')) {
@@ -115,7 +131,32 @@ try {
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $action = $_POST['action'] ?? '';
     try {
-        if ($action === 'attendance.preview') {
+        if ($action === 'attendance.workbook_upload') {
+            if (!$roster) {
+                throw new DomainException('В группе пока нет зачисленных слушателей.');
+            }
+            unset($_SESSION['attendance_workbook'], $_SESSION['attendance_preview']);
+            $workbook = $workbookLesson = null;
+            $lessons = readAttendanceWorkbook($_FILES['attendance_file'] ?? []);
+            $_SESSION['attendance_workbook'] = [
+                'group' => $group, 'lesson' => $lesson, 'lessons' => $lessons,
+            ];
+            go($path . '#excel-import');
+        } elseif ($action === 'attendance.workbook_preview') {
+            if (!$workbookLesson || !empty($workbookLesson['ambiguous'])) {
+                throw new DomainException('Выберите занятие без совпадающих строк слушателей в отчёте.');
+            }
+            $mapping = $_POST['workbook_student'] ?? null;
+            if (!is_array($mapping)) {
+                throw new DomainException('Сопоставьте слушателей перед импортом.');
+            }
+            $excelPreview = [
+                'token' => bin2hex(random_bytes(24)), 'group' => $group, 'lesson' => $lesson,
+                'workbook_lesson' => $workbookKey, 'mapping' => $mapping,
+                'rows' => attendanceImportRows($workbookLesson['members'], $mapping, $roster),
+            ];
+            $_SESSION['attendance_preview'] = $excelPreview;
+        } elseif ($action === 'attendance.preview') {
             if (!$portal) {
                 throw new DomainException('Источник посещаемости пока недоступен.');
             }
@@ -165,25 +206,41 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $savedNotice = 'Отметки сохранены.';
             } else {
                 $saved = $_SESSION['attendance_preview'] ?? null;
-                if (!$portal || !$saved || $saved['group'] !== $group || $saved['lesson'] !== $lesson ||
+                $fromWorkbook = isset($saved['workbook_lesson']);
+                if (!$saved || $saved['group'] !== $group || $saved['lesson'] !== $lesson ||
                     !hash_equals($saved['token'], field('preview_token', 48))) {
                     throw new DomainException('Предпросмотр устарел. Откройте его заново.');
                 }
-                $rows = portalImport($portal, $saved['course'], $saved['sourceLesson'], $saved['mapping'], $current);
+                if ($fromWorkbook) {
+                    $savedLesson = $workbook['lessons'][$saved['workbook_lesson']] ?? null;
+                    if (!$savedLesson || !empty($savedLesson['ambiguous'])) {
+                        throw new DomainException('Файл отчёта нужно загрузить заново.');
+                    }
+                    $rows = attendanceImportRows($savedLesson['members'], $saved['mapping'], $current);
+                } else {
+                    if (!$portal) {
+                        throw new DomainException('Источник посещаемости пока недоступен.');
+                    }
+                    $rows = portalImport($portal, $saved['course'], $saved['sourceLesson'], $saved['mapping'], $current);
+                }
                 if ($rows !== $saved['rows']) {
                     throw new DomainException('Отметки или состав изменились. Проверьте новый предпросмотр.');
                 }
-                query('INSERT INTO attendance_portal_lessons (lesson_id, portal_course, portal_lesson) VALUES (?, ?, ?)
-                    ON DUPLICATE KEY UPDATE portal_course = ?, portal_lesson = ?',
-                    [$lesson, $saved['course'], $saved['sourceLesson'], $saved['course'], $saved['sourceLesson']]);
+                if (!$fromWorkbook) {
+                    query('INSERT INTO attendance_portal_lessons (lesson_id, portal_course, portal_lesson) VALUES (?, ?, ?)
+                        ON DUPLICATE KEY UPDATE portal_course = ?, portal_lesson = ?',
+                        [$lesson, $saved['course'], $saved['sourceLesson'], $saved['course'], $saved['sourceLesson']]);
+                }
                 $added = 0;
                 foreach ($rows as $id => $row) {
-                    $userId = $saved['mapping'][$id] ?? '';
-                    if ($userId === '') {
-                        query('DELETE FROM attendance_portal_students WHERE enrollment_id = ? AND portal_course = ?', [$id, $saved['course']]);
-                    } else {
-                        query('INSERT INTO attendance_portal_students (enrollment_id, portal_course, portal_user) VALUES (?, ?, ?)
-                            ON DUPLICATE KEY UPDATE portal_user = ?', [$id, $saved['course'], $userId, $userId]);
+                    if (!$fromWorkbook) {
+                        $userId = $saved['mapping'][$id] ?? '';
+                        if ($userId === '') {
+                            query('DELETE FROM attendance_portal_students WHERE enrollment_id = ? AND portal_course = ?', [$id, $saved['course']]);
+                        } else {
+                            query('INSERT INTO attendance_portal_students (enrollment_id, portal_course, portal_user) VALUES (?, ?, ?)
+                                ON DUPLICATE KEY UPDATE portal_user = ?', [$id, $saved['course'], $userId, $userId]);
+                        }
                     }
                     if ($row['add']) {
                         query("INSERT INTO lesson_attendance (lesson_id, enrollment_id, mark, source, updated_by, updated_at)
@@ -198,6 +255,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $db->commit();
             if ($action === 'attendance.import') {
                 unset($_SESSION['attendance_preview']);
+                if ($fromWorkbook) {
+                    unset($_SESSION['attendance_workbook']);
+                }
             }
             $_SESSION['attendance_notice'] = $savedNotice;
             go($path);
@@ -245,7 +305,7 @@ if ($portal) {
 <header class="workspace-header"><div><p class="workspace-brand">ООО "БРИДЖ"</p><h1>Посещаемость</h1>
 <p>Группа <?= h($entry['code']) ?> · <?= h(prettyDate($entry['lesson_on'])) ?> · <?= h(substr($entry['starts_at'], 0, 5)) ?>–<?= h(substr($entry['ends_at'], 0, 5)) ?></p>
 <p class="workspace-note">Даже одна отметка имеет значение</p></div><?= mascot('eye') ?></header>
-<?php if ($errorMessage !== ''): ?><p class="error" role="alert"><?= h($errorMessage) ?></p><?php endif ?>
+<?php if ($errorMessage !== '' && !$excelAction): ?><p class="error" role="alert"><?= h($errorMessage) ?></p><?php endif ?>
 <?php if ($notice !== ''): ?><p class="notice" role="status"><?= h($notice) ?></p><?php endif ?>
 <section><h2><?= h($entry['topic']) ?></h2>
 <?php if (!$roster): ?><p>В группе пока нет зачисленных слушателей.</p>
@@ -258,7 +318,51 @@ if ($portal) {
     echo form('attendance.save', 'Сохранить отметки', $manualFields, $path);
 endif ?>
 </section>
-<section><h2>Импорт из учебного кабинета</h2>
+<section id="excel-import"><h2>Импорт из Excel-отчёта кабинета</h2>
+<?php if ($errorMessage !== '' && $excelAction): ?><p class="error" role="alert"><?= h($errorMessage) ?></p><?php endif ?>
+<?php if (!$roster): ?><p>Импорт станет доступен после зачисления слушателей.</p>
+<?php else: ?>
+<p>Выгрузите отчёт из кабинета и загрузите исходный XLSX-файл.</p>
+<form method="post" action="<?= h($path . '#excel-import') ?>" enctype="multipart/form-data">
+    <?= csrf() ?><input type="hidden" name="action" value="attendance.workbook_upload">
+    <label>Файл отчёта <input type="file" name="attendance_file" accept=".xlsx" required></label>
+    <button>Загрузить отчёт</button>
+</form>
+<?php if ($workbook): ?>
+<form method="get" action="/">
+    <input type="hidden" name="group" value="<?= h($group) ?>"><input type="hidden" name="lesson" value="<?= h($lesson) ?>">
+    <input type="hidden" name="tab" value="attendance">
+    <?= select('workbook_lesson', 'Курс и занятие из Excel', array_map(static fn(array $item): string => $item['label'], $workbook['lessons']), $workbookKey) ?>
+    <button>Показать слушателей из Excel</button>
+</form>
+<?php if ($workbookLesson):
+    if (!empty($workbookLesson['ambiguous'])): ?>
+    <p class="error" role="status">В отчёте есть совпадающие строки для этого занятия. Выберите другое занятие или сверьте отчёт.</p>
+    <?php else:
+    $labels = [];
+    foreach ($workbookLesson['members'] as $id => $student) {
+        $labels[$id] = $student['name'] . ($student['login'] === '' ? '' : ' · ' . $student['login']);
+    }
+    $fields = '<input type="hidden" name="workbook_lesson" value="' . h($workbookKey) . '">';
+    foreach ($roster as $id => $student) {
+        $fields .= select('workbook_student[' . $id . ']', $student['full_name'], ['' => 'Без сопоставления'] + $labels,
+            $excelPreview['mapping'][$id] ?? '');
+    }
+    echo form('attendance.workbook_preview', 'Предпросмотр из Excel', $fields, $path . '#excel-import');
+    endif;
+endif;
+if ($excelPreview): ?>
+    <h3>Предпросмотр из Excel</h3>
+    <ul><?php foreach ($excelPreview['rows'] as $row): ?>
+        <li><strong><?= h($row['student']) ?></strong><?= $row['user'] === '' ? '' : ' · ' . h($row['user']) ?>
+            <br>Кабинет: <?= h($marks[$row['mark'] ?? ''] ?? 'Не отмечено') ?>
+            · ДПО: <?= h($marks[$row['current'] ?? '']) ?> · <?= h($row['result']) ?></li>
+    <?php endforeach ?></ul>
+    <?= form('attendance.import', 'Подтвердить импорт', '<input type="hidden" name="preview_token" value="' . h($excelPreview['token']) . '">', $path) ?>
+<?php endif; endif; endif; ?>
+</section>
+<?php if ($portal || $portalUnavailable): ?>
+<section><h2>Прямой импорт из учебного кабинета</h2>
 <?php if ($portalUnavailable): ?><p>Подключение к кабинету пока недоступно.</p>
 <?php elseif (!$portal): ?><p>Источник для чтения ещё не подключён.</p>
 <?php elseif (!$courses): ?><p>В кабинете пока нет курсов.</p>
@@ -289,4 +393,5 @@ elseif (isset($courses[$course])): ?><p>В этом курсе пока нет �
 <?php endif ?>
 <?php endif ?>
 </section>
+<?php endif ?>
 </main></body></html>
