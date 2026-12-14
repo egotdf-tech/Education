@@ -155,6 +155,19 @@ function scheduleLessons(int $groupId): array
         WHERE l.group_id = ? ORDER BY l.lesson_on, l.starts_at, l.id', [$groupId])->fetchAll();
 }
 
+function scheduleDocument(int $groupId, bool $lock = false): array|false
+{
+    return query('SELECT g.code, g.starts_on, g.ends_on, r.title, r.revision, r.hours
+        FROM training_groups g JOIN program_revisions r ON r.id = g.revision_id WHERE g.id = ?'
+        . ($lock ? ' FOR UPDATE' : ''), [$groupId])->fetch();
+}
+
+function scheduleVersionTime(string $date): string
+{
+    return (new DateTimeImmutable($date, new DateTimeZone('UTC')))
+        ->setTimezone(new DateTimeZone('Asia/Yekaterinburg'))->format('d.m.Y H:i');
+}
+
 function activeLessons(array $rows): array
 {
     return array_filter($rows, static fn(array $lesson): bool => $lesson['cancelled'] === null);
@@ -366,6 +379,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 query('INSERT INTO enrollments (student_id, group_id, education_record_id, financing) VALUES (?, ?, ?, ?)',
                     [$student, number('group_id'), $education, choice('financing', $financing)]);
                 break;
+            case 'schedule.save_version':
+                $versionGroupId = number('group_id');
+                $document = scheduleDocument($versionGroupId, true);
+                if (!$document) {
+                    throw new DomainException('Группа не найдена.');
+                }
+                $versionLessons = array_values(activeLessons(scheduleLessons($versionGroupId)));
+                if (!$versionLessons) {
+                    throw new DomainException('Добавьте хотя бы одно занятие перед сохранением версии.');
+                }
+                $snapshot = json_encode(['group' => $document, 'lessons' => $versionLessons], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
+                $hash = hash('sha256', $snapshot);
+                $latest = query('SELECT version, snapshot_hash FROM schedule_versions WHERE group_id = ? ORDER BY version DESC LIMIT 1',
+                    [$versionGroupId])->fetch();
+                if ($latest && hash_equals($latest['snapshot_hash'], $hash)) {
+                    $scheduleMessage = 'Эта версия уже сохранена.';
+                } else {
+                    $nextVersion = (int) ($latest['version'] ?? 0) + 1;
+                    query('INSERT INTO schedule_versions (group_id, version, snapshot, snapshot_hash, created_by, created_at)
+                        VALUES (?, ?, ?, ?, ?, UTC_TIMESTAMP())',
+                        [$versionGroupId, $nextVersion, $snapshot, $hash, $actor]);
+                    $entityId = (int) $db->lastInsertId();
+                    $scheduleMessage = 'Версия ' . $nextVersion . ' сохранена для согласования.';
+                }
+                $destination = '/?group=' . $versionGroupId . '&tab=schedule#schedule-status';
+                break;
             case 'lesson.create':
             case 'lesson.update':
                 $lessonGroupId = number('group_id');
@@ -511,7 +550,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             default:
                 throw new DomainException('Неизвестное действие.');
         }
-        audit($actor, $action, $entityId ?? (int) $db->lastInsertId());
+        if ($action !== 'schedule.save_version' || $entityId !== null) {
+            audit($actor, $action, $entityId ?? (int) $db->lastInsertId());
+        }
         $db->commit();
         if ($scheduleMessage !== null) {
             $_SESSION['schedule_message'] = $scheduleMessage;
@@ -539,10 +580,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 if ($actor && ($_GET['tab'] ?? '') === 'print' && $groupId && http_response_code() !== 404) {
-    $printGroup = query('SELECT g.code, g.starts_on, g.ends_on, r.title, r.revision, r.hours
-        FROM training_groups g JOIN program_revisions r ON r.id = g.revision_id WHERE g.id = ?', [$groupId])->fetch();
-    if ($printGroup) {
+    $printVersion = null;
+    $printGroup = null;
+    if (array_key_exists('version', $_GET)) {
+        $versionNumber = filter_var($_GET['version'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        $printVersion = $versionNumber ? query('SELECT version, created_at, snapshot FROM schedule_versions
+            WHERE group_id = ? AND version = ?', [$groupId, $versionNumber])->fetch() : false;
+        if ($printVersion) {
+            $saved = json_decode($printVersion['snapshot'], true, 512, JSON_THROW_ON_ERROR);
+            $printGroup = $saved['group'];
+            $printLessons = $saved['lessons'];
+        } else {
+            http_response_code(404);
+            $errorMessage = 'Версия расписания не найдена.';
+        }
+    } else {
+        $printGroup = scheduleDocument($groupId);
         $printLessons = activeLessons(scheduleLessons($groupId));
+    }
+    if ($printGroup) {
         $printHours = array_sum(array_column($printLessons, 'academic_hours'));
         ?>
 <!doctype html>
@@ -570,6 +626,9 @@ if ($actor && ($_GET['tab'] ?? '') === 'print' && $groupId && http_response_code
             <div><dt>Программа</dt><dd><?= h($printGroup['title']) ?> · ред. <?= h($printGroup['revision']) ?></dd></div>
             <div><dt>Период</dt><dd><?= h(prettyDate($printGroup['starts_on'])) ?> – <?= h(prettyDate($printGroup['ends_on'])) ?></dd></div>
             <div><dt>Время</dt><dd>Екатеринбург, UTC+5</dd></div>
+            <?php if ($printVersion): ?>
+                <div><dt>Версия</dt><dd>№ <?= h($printVersion['version']) ?> · <?= h(scheduleVersionTime($printVersion['created_at'])) ?></dd></div>
+            <?php endif ?>
         </dl>
     </div>
     <?php if ($printLessons): ?>
@@ -607,7 +666,7 @@ if ($actor && ($_GET['tab'] ?? '') === 'print' && $groupId && http_response_code
 
 ?><!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ДПО · ООО "БРИДЖ"</title><link rel="stylesheet" href="/workspace-bright.css?v=print-schedule"></head>
+<title>ДПО · ООО "БРИДЖ"</title><link rel="stylesheet" href="/workspace-bright.css?v=schedule-versions"></head>
 <body><main>
 <header class="workspace-header">
     <div>
@@ -703,6 +762,8 @@ if ($actor && ($_GET['tab'] ?? '') === 'print' && $groupId && http_response_code
         $lessonRows = scheduleLessons($groupId);
         $lessons = activeLessons($lessonRows);
         $cancelledLessons = array_filter($lessonRows, static fn(array $lesson): bool => $lesson['cancelled'] !== null);
+        $scheduleVersions = query('SELECT version, created_at FROM schedule_versions WHERE group_id = ? ORDER BY version DESC',
+            [$groupId])->fetchAll();
         $scheduleMessage = $_SESSION['schedule_message'] ?? '';
         unset($_SESSION['schedule_message']);
         $planned = array_sum(array_column($lessons, 'academic_hours'));
@@ -753,7 +814,7 @@ if ($actor && ($_GET['tab'] ?? '') === 'print' && $groupId && http_response_code
         </div>
     </div>
     <p>Время Екатеринбурга · академические часы</p>
-    <?php if ($scheduleMessage !== ''): ?><p class="notice" id="schedule-status" role="status"><?= h($scheduleMessage) ?></p><?php endif ?>
+    <?php if ($scheduleMessage !== ''): ?><p class="notice schedule-status" id="schedule-status" role="status"><?= h($scheduleMessage) ?></p><?php endif ?>
     <dl class="schedule-totals">
         <div><dt>По программе</dt><dd><?= h($expected) ?></dd></div>
         <div><dt>Запланировано</dt><dd><?= h($planned) ?></dd></div>
@@ -792,6 +853,17 @@ if ($actor && ($_GET['tab'] ?? '') === 'print' && $groupId && http_response_code
             <?php endforeach ?></ul>
         </details>
     <?php endif ?>
+    <section class="schedule-versions" aria-labelledby="schedule-versions-title">
+        <h4 id="schedule-versions-title">Версии для согласования</h4>
+        <p>Сохранённая версия останется доступна после изменений расписания.</p>
+        <?php if ($lessons) echo form('schedule.save_version', 'Сохранить текущую версию', $groupInput, $schedulePath); ?>
+        <?php if ($scheduleVersions): ?>
+        <ul><?php foreach ($scheduleVersions as $version): ?>
+            <li><a href="/?group=<?= h($groupId) ?>&amp;tab=print&amp;version=<?= h($version['version']) ?>">Версия <?= h($version['version']) ?></a>
+                · <?= h(scheduleVersionTime($version['created_at'])) ?></li>
+        <?php endforeach ?></ul>
+        <?php endif ?>
+    </section>
     <details class="schedule-generator" id="schedule-generator"<?= $preview || $generatorSubmitted ? ' open' : '' ?>>
         <summary>Составить расписание по дням недели</summary>
         <?= form('lesson.batch_preview', 'Показать даты',

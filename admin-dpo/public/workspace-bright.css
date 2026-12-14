@@ -258,3 +258,8 @@ li + li { margin-top: .5rem; }
 .removed-lessons li button { font-size: .85rem; padding: .2rem .55rem; }
 
 .schedule-heading-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; }
+
+.schedule-versions { padding: 1rem; margin-top: 1.4rem; background: #f0f7ed; }
+.schedule-versions h4 { margin: 0 0 .45rem; }
+.schedule-versions p { margin: .4rem 0 .75rem; }
+.schedule-status { scroll-margin-top: 1rem; }
