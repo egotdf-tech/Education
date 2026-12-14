@@ -65,3 +65,10 @@ kbd { border: 1px solid #aeb5b6; border-radius: .25rem; padding: 0 .22em; backgr
     .schedule-sheet-table tr, .schedule-sheet-total { break-inside: avoid; }
     .schedule-approval { margin-top: 12mm; }
 }
+
+.enrollment-order-table th:first-child { width: 3rem; }
+.enrollment-order-table th:last-child, .enrollment-order-table td:last-child {
+    text-align: left;
+    overflow-wrap: anywhere;
+}
+.enrollment-order-basis { overflow-wrap: anywhere; }
