@@ -1,6 +1,18 @@
 <?php
 declare(strict_types=1);
 
+const ATTENDANCE_EARLY_MS = 20 * 60 * 1000;
+
+function attendance_opens_at(int $start): int {
+    return $start - ATTENDANCE_EARLY_MS;
+}
+
+function attendance_is_open(array $lesson, int $now): bool {
+    return !$lesson['cancelled']
+        && $now >= attendance_opens_at((int)$lesson['start_at'])
+        && $now < (int)$lesson['end_at'];
+}
+
 /** Metrics use completed, non-cancelled lessons; both formats count once. */
 function attendance_metrics(array $courses, array $lessons, array $students, array $attendance, int $now): array {
     $index = [];

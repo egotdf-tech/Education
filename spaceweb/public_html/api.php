@@ -44,7 +44,7 @@ try {
    foreach($awards as &$aw){$aw['creature']=preg_match('/^builtin-([0-4])$/',$aw['catalog_id'],$m)?(int)$m[1]:0;}unset($aw);
   }else{$awards=awards($u['id'],$courses,$ls,$attendance,$homework,$feedback);}
   $normalizedCourses=array_map(function($c)use($u){$v=['id'=>$c['id'],'title'=>$c['title'],'description'=>$c['description'],'end'=>(int)$c['end_at'],'image'=>$c['image']];if($u['role']==='admin')$v['code']=$c['code'];return $v;},$courses);
-  $data=['profile'=>$u,'csrf'=>$_SESSION['csrf'],'courses'=>$normalizedCourses,'lessons'=>array_map('normalized_lesson',$ls),'attendance'=>$attendance,'homework'=>$homework,'feedback'=>$feedback,'awards'=>$awards,'notifications'=>array_map('decode_notice',rows('SELECT id,lesson_id,body,is_read,created_at FROM bridge_notifications WHERE user_id=? ORDER BY id DESC LIMIT 100',[$u['id']])),'unread_count'=>(int)q('SELECT COUNT(*) FROM bridge_notifications WHERE user_id=? AND is_read=0',[$u['id']])->fetchColumn(),'server_time'=>clock_ms(),'rewards_ready'=>$ready];
+  $data=['profile'=>$u,'csrf'=>$_SESSION['csrf'],'courses'=>$normalizedCourses,'lessons'=>array_map(fn($l)=>normalized_lesson($l)+['attendance_opens_at'=>attendance_opens_at((int)$l['start_at'])],$ls),'attendance'=>$attendance,'homework'=>$homework,'feedback'=>$feedback,'awards'=>$awards,'notifications'=>array_map('decode_notice',rows('SELECT id,lesson_id,body,is_read,created_at FROM bridge_notifications WHERE user_id=? ORDER BY id DESC LIMIT 100',[$u['id']])),'unread_count'=>(int)q('SELECT COUNT(*) FROM bridge_notifications WHERE user_id=? AND is_read=0',[$u['id']])->fetchColumn(),'server_time'=>clock_ms(),'rewards_ready'=>$ready];
   if($u['role']==='admin'){
    $data['student_accounts']=rows("SELECT u.id,u.name,c.login FROM bridge_users u LEFT JOIN bridge_credentials c ON c.user_id=u.id WHERE u.role='student' ORDER BY u.name,u.id");
    $data['students']=rows('SELECT u.id,u.name,c.login,m.course_id FROM bridge_memberships m JOIN bridge_users u ON u.id=m.user_id LEFT JOIN bridge_credentials c ON c.user_id=u.id ORDER BY u.name');
@@ -70,7 +70,7 @@ try {
  }
  if($action==='read_notifications'){q('UPDATE bridge_notifications SET is_read=1 WHERE user_id=?',[$u['id']]);respond(['ok'=>true]);}
  if($action==='attendance'){
-  $l=lesson(field($input,'lesson',40,true),$u);if($l['cancelled']||clock_ms()<$l['start_at']||clock_ms()>=$l['end_at'])fail('Сейчас отметка посещения недоступна');
+  $l=lesson(field($input,'lesson',40,true),$u);if(!attendance_is_open($l,clock_ms()))fail('Сейчас отметка посещения недоступна');
   $format=field($input,'format',10,true);if(!in_array($format,['online','offline'],true))fail('Выберите формат участия');
   q('INSERT INTO bridge_attendance(user_id,lesson_id,format,updated_at) VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE format=VALUES(format),updated_at=VALUES(updated_at)',[$u['id'],$l['id'],$format,clock_ms()]);respond(['ok'=>true]);
  }
