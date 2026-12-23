@@ -10,6 +10,7 @@ return [
     // Generate locally: php -r "echo bin2hex(random_bytes(32));"
     'app_secret' => 'REPLACE_WITH_RANDOM_SECRET_AT_LEAST_32_CHARACTERS',
     'setup_key' => 'REPLACE_WITH_ANOTHER_RANDOM_SECRET_AT_LEAST_32_CHARACTERS',
-    'telegram_token' => '',
-    'telegram_chat_id' => '',
+    'max_token' => '',
+    'max_chat_id' => '',
+    'max_user_id' => '',
 ];

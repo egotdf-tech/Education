@@ -38,15 +38,16 @@ document.addEventListener('input',e=>{const f=e.target.closest('[data-reply]');i
 document.addEventListener('click',e=>{const b=e.target.closest('[data-feedback-open]');if(b)openFeedback(b.dataset.feedbackOpen);});
 window.addEventListener('hashchange',()=>{if(state&&isAdmin())renderInbox();});
 $('#backfill-feedback').onclick=async()=>{const b=$('#backfill-feedback');b.disabled=true;try{const r=await api('backfill_feedback_notices',{});await refresh();toast('Добавлено уведомлений: '+r.added+' — отзывы не изменены');}catch(e){toast(e.message);}finally{b.disabled=false;}};
-function showTelegramStatus(s){
- $('#telegram-status-text').textContent=!s.token_present?'Токен бота ещё не сохранён на хостинге':s.connected?'Личный чат подключён'+(s.username?' · @'+s.username:'')+' · в очереди сообщений: '+s.pending:'Токен сохранён — осталось подключить ваш личный чат';
- $('#telegram-test').disabled=!s.connected;
- $('#telegram-worker-path').textContent=s.connected?'Для планировщика потребуется приватный файл: '+s.worker_path:'';
+function showMaxStatus(s){
+ $('#max-status-text').textContent=s.connected?'Токен и получатель заданы · в очереди: '+s.pending:'Укажите токен и получателя в закрытых настройках на хостинге';
+ $('#max-test').disabled=!s.connected;
+ $('#max-worker-path').textContent=s.connected?'Файл для планировщика: '+s.worker_path:'';
 }
-$('#telegram-check-status').onclick=async()=>{try{showTelegramStatus(await api('telegram_status',{}));}catch(e){toast(e.message);}};
-$('#telegram-connect').onclick=()=>{
- modal('Подключить личный Telegram',`<p>Сначала создайте отдельного бота через официальный @BotFather и сохраните токен только в приватном bridge-config.php</p><p class="form-hint">Не присылайте токен в чат и не вставляйте в адресную строку браузера</p><form id="telegram-pair-form"><label class="field">Пароль организатора<input type="password" name="current_password" required autocomplete="current-password"></label><button class="button primary">Получить ссылку подключения</button></form>`);
- form('#telegram-pair-form',async data=>{const r=await api('telegram_pair_start',data);if(!r.link.startsWith('https://t.me/'))throw Error('Неверная ссылка подключения');modal('Свяжите бота со своим Telegram',`<p>Откройте ссылку, нажмите <b>Start / Запустить</b> в боте и вернитесь сюда</p><a class="button primary" href="${esc(r.link)}" target="_blank" rel="noopener noreferrer">Открыть бота →</a><p class="form-hint">Ссылка действует 10 минут — не передавайте её другим</p><button class="button outline" id="telegram-finish">Я нажал Start — проверить подключение</button>`);$('#telegram-finish').onclick=async()=>{const b=$('#telegram-finish');b.disabled=true;try{showTelegramStatus(await api('telegram_pair_finish',{}));closeModal();toast('Личный чат привязан — отправьте тестовое сообщение');}catch(e){toast(e.message);}finally{b.disabled=false;}};});
-};
-$('#telegram-test').onclick=async()=>{const b=$('#telegram-test');b.disabled=true;try{await api('telegram_test',{});toast('Тестовое сообщение отправлено в ваш Telegram');}catch(e){toast(e.message);}finally{b.disabled=false;}};
+$('#max-check-status')?.addEventListener('click',async()=>{
+ try{showMaxStatus(await api('max_status',{}));}catch(e){toast(e.message);}
+});
+$('#max-test')?.addEventListener('click',async e=>{
+ const button=e.currentTarget;button.disabled=true;
+ try{await api('max_test',{});toast('Тестовое сообщение отправлено в MAX');}catch(e){toast(e.message);}finally{button.disabled=false;}
+});
 if(state)renderInbox();

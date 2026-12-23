@@ -12,7 +12,7 @@ try {
  require dirname(__DIR__).'/bridge-app/attendance.php';
  require dirname(__DIR__).'/bridge-app/rewards.php';
  require dirname(__DIR__).'/bridge-app/feedback.php';
- require dirname(__DIR__).'/bridge-app/telegram.php';
+ require dirname(__DIR__).'/bridge-app/max.php';
  $config=config();
  if(($config['environment']??'production')!=='test'&&empty($_SERVER['HTTPS'])&&($_SERVER['HTTP_X_FORWARDED_PROTO']??'')!=='https')fail('Откройте сайт через HTTPS',400);
  session_boot();
@@ -26,7 +26,6 @@ try {
  if($method!=='POST'&&$action!=='state')fail('Неподдерживаемый метод',405);
  auth_action($action,$input);
  $u=user();
- telegram_action($action,$input);
  if($u['role']==='admin'&&in_array($action,['join','attendance','homework','feedback'],true))fail('Это действие доступно участникам — организатор управляет курсом отдельно',403);
  if($action==='logout'){$_SESSION=[];session_destroy();respond(['ok'=>true]);}
  if($action==='profile'){q('UPDATE bridge_users SET name=? WHERE id=?',[field($input,'name',100,true),$u['id']]);respond(['ok'=>true]);}
@@ -56,7 +55,6 @@ try {
     $data['reward_pool']=array_column(rows('SELECT catalog_id FROM bridge_reward_pool'),'catalog_id');
     $data['student_awards']=rows('SELECT a.*,u.name AS student_name,c.title AS course_title FROM bridge_award_ledger a JOIN bridge_users u ON u.id=a.user_id JOIN bridge_courses c ON c.id=a.course_id ORDER BY a.awarded_at DESC,a.id DESC');
    }
-   $data['outbox_pending']=(int)q('SELECT COUNT(*) FROM bridge_outbox WHERE sent_at IS NULL')->fetchColumn();
   }respond($data);
  }
  if($action==='join'){
@@ -77,7 +75,15 @@ try {
  if($action==='homework'){
   $l=lesson(field($input,'lesson',40,true),$u);if($l['cancelled']||$l['homework']===''||clock_ms()>=$l['course_end'])fail('Приём задания закрыт');
   $body=field($input,'answer',15000,true);
-  $saved=transaction(function()use($l,$u,$body){q('SELECT id FROM bridge_users WHERE id=? FOR UPDATE',[$u['id']]);$h=one('SELECT done FROM bridge_homework WHERE user_id=? AND lesson_id=? FOR UPDATE',[$u['id'],$l['id']]);if($h&&$h['done'])return false;q("INSERT INTO bridge_homework(user_id,lesson_id,body,comment,updated_at) VALUES(?,?,?,'',?) ON DUPLICATE KEY UPDATE body=VALUES(body),updated_at=VALUES(updated_at)",[$u['id'],$l['id'],$body,clock_ms()]);return true;});
+  $saved=transaction(function()use($l,$u,$body){
+   q('SELECT id FROM bridge_users WHERE id=? FOR UPDATE',[$u['id']]);
+   $h=one('SELECT done,body FROM bridge_homework WHERE user_id=? AND lesson_id=? FOR UPDATE',[$u['id'],$l['id']]);
+   if($h&&$h['done'])return false;
+   if($h&&$h['body']===$body)return true;
+   q("INSERT INTO bridge_homework(user_id,lesson_id,body,comment,updated_at) VALUES(?,?,?,'',?) ON DUPLICATE KEY UPDATE body=VALUES(body),updated_at=VALUES(updated_at)",[$u['id'],$l['id'],$body,clock_ms()]);
+   queue_max(($h?'Ученик обновил домашнее задание':'Ученик отправил домашнее задание').' · '.$l['title']."\n".config()['base_url'].'/#organizer');
+   return true;
+  });
   if(!$saved)fail('Задание уже проверено и закрыто для изменений');respond(['ok'=>true]);
  }
  if($action==='feedback'){
@@ -95,14 +101,14 @@ try {
    }
    $fid=$f['id']??one('SELECT id FROM bridge_feedback WHERE user_id=? AND lesson_id=?',[$u['id'],$l['id']])['id'];
    notify_organizers($l['id'],$fid,($f?'Обновлённый отзыв':'Новый отзыв').' · '.$u['name'].' · '.$l['title']);
-   queue_telegram('Новый или обновлённый отзыв · '.$u['name'].' · '.$l['title'].' · '.($visibility==='public'?'для группы':'личный')."\n".config()['base_url'].'/#review-'.$fid);
+   queue_max(($f?'Обновлённый отзыв':'Новый отзыв').' · '.$l['title']."\n".config()['base_url'].'/#review-'.$fid);
   });respond(['ok'=>true]);
  }
  if($action==='reply'){
   $id=field($input,'feedback',40,true);$f=one('SELECT * FROM bridge_feedback WHERE id=?',[$id]);if(!$f)fail('Запись не найдена',404);$l=lesson($f['lesson_id'],$u);
   if($u['role']!=='admin'&&(string)$f['user_id']!==(string)$u['id'])fail('Отвечать могут автор и организатор',403);
   $text=field($input,'text',5000,true);
-  transaction(function()use($id,$u,$text,$f,$l){q('INSERT INTO bridge_replies(feedback_id,user_id,body,created_at) VALUES(?,?,?,?)',[$id,$u['id'],$text,clock_ms()]);if($u['role']==='admin')add_notification($f['user_id'],$l['id'],feedback_notice_body($id,'Организатор ответил на ваш отзыв: '.$l['title']));else{notify_organizers($l['id'],$id,'Сообщение от студента · '.$u['name'].' · '.$l['title']);queue_telegram('Новое сообщение · '.$u['name'].' · '.$l['title']."\n".config()['base_url'].'/#review-'.$id);}});respond(['ok'=>true]);
+  transaction(function()use($id,$u,$text,$f,$l){q('INSERT INTO bridge_replies(feedback_id,user_id,body,created_at) VALUES(?,?,?,?)',[$id,$u['id'],$text,clock_ms()]);if($u['role']==='admin')add_notification($f['user_id'],$l['id'],feedback_notice_body($id,'Организатор ответил на ваш отзыв: '.$l['title']));else{notify_organizers($l['id'],$id,'Сообщение от студента · '.$u['name'].' · '.$l['title']);queue_max('Новое сообщение от ученика · '.$l['title']."\n".config()['base_url'].'/#review-'.$id);}});respond(['ok'=>true]);
  }
  if($action==='change_password'){
   rate('password-change:'.$u['id'],10,900);
@@ -128,6 +134,7 @@ try {
  if($action==='read_feedback_notices'){$fid=field($input,'feedback',40,true);$f=one('SELECT user_id,lesson_id FROM bridge_feedback WHERE id=?',[$fid]);if(!$f||($u['role']!=='admin'&&(string)$f['user_id']!==(string)$u['id']))fail('Отзыв недоступен',403);lesson($f['lesson_id'],$u);read_feedback_notices($u['id'],$fid);respond(['ok'=>true,'unread_count'=>(int)q('SELECT COUNT(*) FROM bridge_notifications WHERE user_id=? AND is_read=0',[$u['id']])->fetchColumn()]);}
  // All remaining operations are explicitly administrator-only.
  admin();
+ max_action($action,$u);
  student_admin_action($action,$input);
  if($action==='backfill_feedback_notices'){respond(['added'=>backfill_feedback_notices($u['id'])]);}
  if($action==='upgrade_features'){
